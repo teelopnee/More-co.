@@ -14,7 +14,10 @@ import * as N from './lib/notes.js';
 import * as T from './lib/thai.js';
 import * as Ai from './lib/ai.js';
 import { adopt, bytesOf, cachedUrl, media, prepare, urlFor } from './lib/media.js';
+import * as L from './lib/maplinks.js';
+import * as H from './lib/history.js';
 import { MapView } from './mapview.js';
+import { OutlineView } from './outlineview.js';
 
 const VERSION = 'dev';
 
@@ -81,6 +84,8 @@ const stateDb = (() => {
 
 let state = load();
 let undoState = null;
+let mapHist = new H.History(); // the open mind map's steps (↶ ↷, Ctrl+Z / Ctrl+Y)
+let mapStepping = false; // a change the map screen records itself
 let today = dayKey(new Date());
 let view = 'tasks';
 let noteDay = today;
@@ -252,10 +257,14 @@ function animated(update) {
  * `animate` moves the tasks smoothly instead of jumping.
  */
 function commit(next, { undoable = false, redraw = true, animate = false } = {}) {
+  next = L.syncTexts(next); // a task or note edited here: its branches in the maps follow
   if (next === state) return;
+  const prev = state;
   if (undoable) undoState = state;
   state = Y.stamp(state, next);
   save();
+  // done from the map screen (a task opened from a branch and changed): ↶ undoes it too
+  if (undoable && !mapStepping && document.getElementById('map-dialog')?.open) mapHist.push(H.diff(prev, state));
   if (!redraw) return;
   if (animate) rendered = animated(render);
   else {
@@ -298,11 +307,8 @@ function render() {
   renderMoney();
   renderFocus();
   if (recview?.open) renderRecView();
-  if (mapDialog?.open && mapView && !mapView.editing?.isConnected) {
-    const m = state.maps.find((x) => x.id === mapId);
-    if (!m) mapDialog.close();
-    else if (m !== mapView.map) mapView.set(m);
-  }
+  // the open map follows: a task ticked or renamed elsewhere shows on its branch
+  if (mapDialog?.open && mapView && !mapView.editing?.isConnected && !mapView.drag) refreshMap();
   // Android app: the banner stays until notch access is on. Web: until dismissed.
   $('#setup-banner').hidden = android ? notchOn() : !!state.prefs.guideDone;
 }
@@ -2299,6 +2305,14 @@ function openTask(id) {
   taskForm.time.value = t.time ?? '';
   taskForm.repeat.value = t.repeat ? t.repeat.split(':')[0] : '';
   $('[data-act="link"]', taskForm).hidden = !URL_RE.test(t.text);
+  // its own map (made from it), and other maps it is a branch of
+  const maps = L.mapsWith(state, 'task', id);
+  const own = maps.find((x) => x.own);
+  const others = maps.filter((x) => !x.own);
+  $('[data-act="map"] span', taskForm).textContent = own ? `เปิดมายด์แมป “${Mm.titleOf(own.map)}”` : 'แตกเป็นมายด์แมป (กิ่งย่อย)';
+  const inMap = $('[data-act="in-map"]', taskForm);
+  inMap.hidden = !others.length;
+  if (others.length) $('span', inMap).textContent = `อยู่ในมายด์แมป: ${Mm.titleOf(others[0].map)}${others.length > 1 ? ` และอีก ${others.length - 1} แมป` : ''}`;
   markQuick();
   taskDialog.showModal();
 }
@@ -2367,6 +2381,14 @@ taskForm.addEventListener('click', async (e) => {
     openClaude(C.breakdownPrompt(state.tasks.find((x) => x.id === t.id) ?? t, today));
     return;
   }
+  if (act === 'map' || act === 'in-map') {
+    saveTask();
+    taskDialog.close();
+    const other = act === 'in-map' && L.mapsWith(state, 'task', t.id).find((x) => !x.own);
+    if (other) openMap(other.map.id, { select: other.nodeId });
+    else taskToMap(t.id);
+    return;
+  }
   if (act === 'focus') {
     saveTask();
     taskDialog.close();
@@ -2398,7 +2420,8 @@ taskDialog.addEventListener('close', () => {
 // Tap outside a dialog closes it.
 for (const dialog of $$('dialog')) {
   dialog.addEventListener('click', (e) => {
-    if (e.target === dialog && !dialog.classList.contains('full')) dialog.close();
+    // (not the tap that ends the long press which opened it)
+    if (e.target === dialog && !dialog.classList.contains('full') && Date.now() - Number(dialog.dataset.openedAt ?? 0) > 500) dialog.close();
     if (e.target.closest('[data-close]') && e.target.closest('dialog') === dialog) dialog.close();
   });
 }
@@ -3202,8 +3225,9 @@ function applySynced(before, synced) {
   if (synced === before) return;
   const next = state === before ? synced : Y.merge(state, synced);
   if (next === state) return;
-  state = next;
+  state = Y.stamp(next, L.syncTexts(next));
   undoState = null; // an undo now could bring back what another device removed
+  if (!mapHist.fits(state)) mapHist.clear(); // the same: another device changed what ↶ would put back
   save({ sync: state !== synced });
   rendered = animated(render);
   if (document.activeElement === note) renderNoteHead();
@@ -3407,7 +3431,8 @@ document.addEventListener('visibilitychange', () => {
 // Ask Claude (lib/claude.js). The usual way needs no key: the app writes the whole prompt, the person
 // pastes it into Claude (app or claude.ai), copies the answer and pastes it back into step 2, where
 // readPasted() picks out what to file. With the person's own API key there is also "ถามในแอป".
-// One sheet, three jobs: a question ('ask'), a recording to summarise ('rec'), a mind map to grow ('map').
+// One sheet, two jobs: a question ('ask') and a recording to summarise ('rec'). A mind map has its
+// own sheet for any chat AI (openMapAi).
 
 const claudeDialog = $('#claude-dialog');
 let claudeCfg = loadClaudeCfg(); // { key, model } on this device only
@@ -3438,7 +3463,7 @@ function saveClaudeCfg() {
 function loadJob() {
   try {
     const j = JSON.parse(sessionStorage.getItem(JOB_KEY) ?? 'null');
-    return j && ['rec', 'map'].includes(j.kind) && typeof j.id === 'string' ? j : { kind: 'ask' };
+    return j && j.kind === 'rec' && typeof j.id === 'string' ? j : { kind: 'ask' };
   } catch {
     return { kind: 'ask' };
   }
@@ -3491,10 +3516,6 @@ const nf = (n) => n.toLocaleString('th-TH');
 /** What this job sends to Claude ('' when there is nothing to send). */
 function claudePrompt() {
   if (claudeJob.kind === 'rec') return recPrompt(findRec(claudeJob.id));
-  if (claudeJob.kind === 'map') {
-    const map = state.maps.find((m) => m.id === claudeJob.id);
-    return map ? C.mapWebPrompt(C.mapOutline(map)) : '';
-  }
   const question = $('#claude-q').value.trim();
   return question ? C.webPrompt(question, $('#claude-context').checked ? C.contextFor(state, today) : '', { today: longDate(today) }) : '';
 }
@@ -3517,19 +3538,15 @@ const LONG_PROMPT = 150_000;
 function renderClaude() {
   const kind = claudeJob.kind;
   const rec = kind === 'rec' ? findRec(claudeJob.id) : null;
-  const map = kind === 'map' ? state.maps.find((m) => m.id === claudeJob.id) : null;
-  $('#claude-title').lastChild.textContent = kind === 'rec' ? 'สรุปบันทึกด้วย Claude' : kind === 'map' ? 'ขยายมายด์แมปด้วย Claude' : 'ถาม Claude';
+  $('#claude-title').lastChild.textContent = kind === 'rec' ? 'สรุปบันทึกด้วย Claude' : 'ถาม Claude';
   $('#claude-ask').hidden = kind !== 'ask';
   const job = $('#claude-job');
   job.hidden = kind === 'ask';
   if (rec) job.textContent = `ส่งข้อความที่ถอดจาก “${rec.title}” (${nf(rec.transcript?.length ?? 0)} ตัวอักษร) ให้ Claude สรุป ทำมายด์แมป และหาสิ่งที่ต้องทำ`;
-  if (map) job.textContent = `ส่งโครงร่างของ “${Mm.titleOf(map)}” (${map.nodes.length} กิ่ง) ให้ Claude เติมกิ่งย่อยและจัดให้เป็นระเบียบ`;
   $('#claude-step2-hint').textContent =
     kind === 'rec'
       ? 'ใน Claude กดปุ่มคัดลอกใต้คำตอบ แล้วกลับมาวางตรงนี้ แอปจะใส่ชื่อเรื่อง สรุป มายด์แมป และสิ่งที่ต้องทำลงบันทึกนี้ให้'
-      : kind === 'map'
-        ? 'ใน Claude กดปุ่มคัดลอกใต้คำตอบ (หรือที่กล่องโค้ด) แล้วกลับมาวางตรงนี้ แอปจะเปลี่ยนมายด์แมปตามโครงร่างใหม่ (เลิกทำได้)'
-        : 'ใน Claude กดปุ่มคัดลอกใต้คำตอบ แล้วกลับมาวางตรงนี้ แอปจะแยกสิ่งที่ควรแปะให้เลือก';
+      : 'ใน Claude กดปุ่มคัดลอกใต้คำตอบ แล้วกลับมาวางตรงนี้ แอปจะแยกสิ่งที่ควรแปะให้เลือก';
   $('[data-claude="ask"]').hidden = !claudeCfg.key;
   $('[data-claude="ask"] span').textContent = kind === 'ask' ? 'ถามในแอป (API)' : 'ให้ Claude ทำในแอป (API)';
   const prompt = claudePrompt();
@@ -3555,7 +3572,7 @@ function sendToClaude(open) {
     if (claudeJob.kind === 'ask') {
       toast('พิมพ์คำถาม หรือแตะคำถามสำเร็จรูปก่อน');
       $('#claude-q').focus();
-    } else toast(claudeJob.kind === 'rec' ? 'ถอดเสียงก่อน แล้วค่อยส่งให้ Claude' : 'ไม่เจอมายด์แมปนี้แล้ว');
+    } else toast('ถอดเสียงก่อน แล้วค่อยส่งให้ Claude');
     return;
   }
   const copied = copyText(prompt, null);
@@ -3592,7 +3609,6 @@ function readClaudePaste() {
   $('#claude-step2').classList.remove('waiting');
   const p = C.readPasted(text);
   if (claudeJob.kind === 'rec') applyRecAnswer(claudeJob.id, p);
-  else if (claudeJob.kind === 'map') applyMapAnswer(claudeJob.id, p);
   else {
     // no แปะไว้ block: offer the answer's list lines, unticked
     const items = p.items.length ? p.items : listLines(p.reply).map((it) => ({ ...it, off: true }));
@@ -3685,11 +3701,6 @@ async function askClaude() {
     const id = claudeJob.id;
     claudeDialog.close();
     analyzeRec(id);
-    return;
-  }
-  if (claudeJob.kind === 'map') {
-    claudeDialog.close();
-    expandMapApi(claudeJob.id);
     return;
   }
   const question = $('#claude-q').value.trim();
@@ -5021,7 +5032,10 @@ function keepTimes(nodes, old) {
   return nodes.map((n) => (!Number.isFinite(n.at) && at.has(n.text) ? { ...n, at: at.get(n.text) } : n));
 }
 
-/** Replaces a mind map's branches with an outline (from Claude or typed), undoably. */
+/**
+ * Replaces a mind map's branches with an outline (typed, pasted, or an AI's regrouping), undoably.
+ * Branches with the same words keep their ids, so the ones linked to tasks and notes stay linked.
+ */
 function replaceMap(id, outline, done) {
   const map = state.maps.find((m) => m.id === id);
   if (!map) return false;
@@ -5030,28 +5044,16 @@ function replaceMap(id, outline, done) {
     toast('ไม่เจอโครงร่างในข้อความนี้ (ต้องมี # หัวข้อ และ - กิ่ง)');
     return false;
   }
-  const next = { ...map, nodes: keepTimes(fresh.nodes, map.nodes), updatedAt: Date.now() };
-  commit(S.saveMap(state, next), { undoable: true });
-  if (mapId === id) mapView?.set(next, { fit: true });
-  const back = () => {
-    undo();
-    const was = state.maps.find((m) => m.id === id);
-    if (mapId === id && was) mapView?.set(was, { fit: true });
-  };
-  toast(done, { label: 'เลิกทำ', run: back });
-  return true;
-}
-
-function applyMapAnswer(id, p) {
-  const outline = p.outline || $('#claude-paste').value;
-  if (Mm.fromOutline(outline).nodes.length < 2) {
-    toast('ไม่เจอโครงร่างในคำตอบนี้ ลองคัดลอกจากกล่องโค้ดของ Claude');
-    return;
+  const next = { ...map, nodes: keepTimes(Mm.adoptIds(fresh, map).nodes, map.nodes), updatedAt: Date.now() };
+  if (mapId === id && mapDialog.open) {
+    const step = mapStep(S.saveMap(state, next), done);
+    refreshMap({ fit: true });
+    toast(done, { label: 'เลิกทำ', run: () => mapUndoStep(step) });
+    return true;
   }
-  claudeDialog.close();
-  $('#claude-paste').value = '';
-  setJob({ kind: 'ask' });
-  replaceMap(id, outline, 'ขยายมายด์แมปแล้ว');
+  commit(S.saveMap(state, next), { undoable: true });
+  toast(done, { label: 'เลิกทำ', run: undo });
+  return true;
 }
 
 /**
@@ -5356,67 +5358,703 @@ $('#rv-menu').addEventListener('click', async (e) => {
 });
 
 // ---- mind maps --------------------------------------------------------------
+// The map screen: the canvas (mapview.js) or its outline (outlineview.js), undo and redo step by
+// step (lib/history.js), and branches linked to tasks and notes (lib/maplinks.js).
 
 const mapDialog = $('#map-dialog');
 let mapView = null;
+let outlineView = null;
 let mapId = null;
+let mapClip = null; // what คัดลอก / ตัด holds: { clip, text, cut }
+let pasteTimer = 0;
 
-function openMap(id) {
+const mapOf = () => state.maps.find((m) => m.id === mapId) ?? null;
+const outlineOn = () => mapDialog.dataset.view === 'outline';
+const activeView = () => (outlineOn() ? outlineView : mapView);
+
+/** What a linked branch shows: a box to tick (with the task's day under it), a page, or "gone". */
+function mapDecor(node) {
+  const info = L.linkInfo(state, node);
+  if (!info) return null;
+  if (info.missing) return { lead: 24, mark: 'missing', sub: 'ไม่พบ (ลบแล้ว หรือยังไม่ซิงก์มา)' };
+  if (info.kind === 'task') {
+    const when = !info.done && info.day ? `${describeWhen(info.day, info.time, today)}${info.repeat ? ` · ${repeatLabel(info.repeat)}` : ''}` : '';
+    return { lead: 24, mark: info.done ? 'done' : 'task', sub: when, late: !info.done && !!info.day && info.day < today };
+  }
+  return { lead: 24, mark: 'memo', sub: info.trashed ? 'อยู่ในถังขยะ' : info.archived ? 'เก็บเข้าคลังแล้ว' : '' };
+}
+
+function openMap(id, { select = null } = {}) {
   const map = state.maps.find((m) => m.id === id);
   if (!map) return;
+  // the steps stay while the same map is opened again, unless something changed what they hold
+  if (mapHist.mapId !== id || !mapHist.fits(state)) {
+    mapHist = new H.History();
+    mapHist.mapId = id;
+  }
   mapId = id;
   $('#map-title').textContent = Mm.titleOf(map);
   if (!mapDialog.open) mapDialog.showModal();
   if (!mapView) {
     mapView = new MapView($('#mm-host'), {
-      onChange: (m) => {
-        commit(S.saveMap(state, m), { redraw: false });
-        $('#map-title').textContent = Mm.titleOf(m);
-      },
-      onSelect: renderMapTools,
+      onChange: mapChanged,
+      onSelect: () => renderMapTools(),
+      onCommand: mapCommand,
+      onMenu: (_, at) => openNodeMenu(at),
+      decor: mapDecor,
     });
   }
+  setMulti(false);
   mapView.set(map, { fit: true });
+  if (select) mapView.select(select);
+  if (outlineOn()) {
+    outlineView.selected = select ?? outlineView.selected;
+    outlineView.set(map);
+  }
   requestAnimationFrame(() => {
-    mapView.fit(32, { readable: true });
-    mapView.svg.focus({ preventScroll: true });
+    if (!outlineOn()) {
+      if (!select) mapView.fit(32, { readable: true });
+      else mapView.reveal(select);
+      mapView.svg.focus({ preventScroll: true });
+    }
   });
-  renderMapTools(mapView.selected);
+  renderMapTools();
 }
 
-function renderMapTools(sel) {
-  const node = mapView?.map.nodes.find((n) => n.id === sel);
-  const root = node && node.parent == null;
-  $('[data-mm="sibling"]').disabled = !node;
-  $('[data-mm="edit"]').disabled = !node;
-  $('[data-mm="delete"]').disabled = !node || root;
-  $('[data-mm="fold"]').disabled = !node || !Mm.childrenOf(mapView.map, node.id).length;
-  $('[data-mm="fold"] span').textContent = node?.collapsed ? 'กาง' : 'พับ';
+/** The open map as it is now (after a change, an undo, a sync, a task ticked elsewhere). */
+function refreshMap({ fit = false } = {}) {
+  if (!mapView || !mapDialog.open) return;
+  const m = mapOf();
+  if (!m) {
+    mapDialog.close();
+    return;
+  }
+  $('#map-title').textContent = Mm.titleOf(m);
+  if (m !== mapView.map || fit) mapView.set(m, { fit });
+  else mapView.render();
+  if (outlineOn()) outlineView.set(m);
+  renderMapTools();
 }
+
+/** A change made on the map screen. Renaming a linked branch renames its task or note too. */
+function mapChanged(map, label) {
+  const before = state.maps.find((m) => m.id === map.id);
+  mapStep(L.pushTexts(S.saveMap(state, map), before, map), label);
+}
+
+/** Saves `next` as one step of ↶ (label 'join': part of the step before). Returns the step. */
+function mapStep(next, label = '') {
+  const prev = state;
+  mapStepping = true;
+  try {
+    commit(next, { redraw: false });
+  } finally {
+    mapStepping = false;
+  }
+  const patch = H.diff(prev, state);
+  const step = label === 'join' ? mapHist.merge(patch) : mapHist.push(patch, label);
+  refreshMap();
+  return step;
+}
+
+function mapUndo(redo = false) {
+  activeView()?.flush?.();
+  if (!mapHist.fits(state)) {
+    mapHist.clear();
+    renderMapTools();
+    toast('ย้อนต่อไม่ได้ เพราะมีการแก้จากที่อื่นในระหว่างนี้');
+    return;
+  }
+  const r = redo ? mapHist.redo(state) : mapHist.undo(state);
+  if (!r) return;
+  mapStepping = true;
+  try {
+    commit(r.state, { redraw: false });
+  } finally {
+    mapStepping = false;
+  }
+  refreshMap();
+  // tasks and notes are not on the screen: say what came back or went
+  if (r.step.patch.tasks || r.step.patch.memos) toast(`${redo ? 'ทำซ้ำ' : 'เลิกทำ'}แล้ว${r.step.label ? `: ${r.step.label}` : ''}`);
+}
+
+/** A toast's เลิกทำ for a step of the map screen (only while nothing has changed it since). */
+function mapUndoStep(step) {
+  const r = step && mapHist.undoStep(state, step);
+  if (!r) {
+    toast('แตะ ↶ เพื่อเลิกทำทีละขั้น');
+    return;
+  }
+  mapStepping = true;
+  try {
+    commit(r.state, { redraw: !mapDialog.open });
+  } finally {
+    mapStepping = false;
+  }
+  refreshMap();
+}
+
+function renderMapTools() {
+  if (!mapView) return;
+  const view = activeView();
+  const map = mapOf() ?? mapView.map;
+  const ids = view.selection();
+  const node = map.nodes.find((n) => n.id === view.selected);
+  const root = node && node.parent == null;
+  const kids = node ? Mm.childrenOf(map, node.id).length : 0;
+  const many = ids.length > 1;
+  const removable = ids.some((id) => map.nodes.find((n) => n.id === id)?.parent != null);
+  $('[data-mm="sibling"]').disabled = !node;
+  $('[data-mm="edit"]').disabled = !node || many;
+  $('[data-mm="delete"]').disabled = !removable;
+  $('[data-mm="fold"]').disabled = !node || !kids || many;
+  $('[data-mm="fold"] span').textContent = node?.collapsed ? 'กาง' : 'พับ';
+  $('[data-mm="indent"]').disabled = !node || root;
+  $('[data-mm="outdent"]').disabled = !node || root || node.parent === Mm.rootOf(map).id;
+  for (const b of $$('[data-mm="node-menu"]')) b.disabled = !ids.length;
+  const info = node && !many ? L.linkInfo(state, node) : null;
+  const open = $('[data-mm="open"]');
+  open.hidden = !info || info.missing;
+  $('span', open).textContent = info?.kind === 'task' ? 'เปิดงาน' : 'เปิดโน้ต';
+  $('[data-mm="undo"]').disabled = !mapHist.canUndo;
+  $('[data-mm="redo"]').disabled = !mapHist.canRedo;
+  $('[data-mm="undo"]').title = mapHist.canUndo ? `เลิกทำ: ${mapHist.past.at(-1).label || 'ขั้นล่าสุด'} (Ctrl+Z)` : 'เลิกทำ (Ctrl+Z)';
+  $('#mm-pickcount').textContent = ids.length ? `เลือกแล้ว ${ids.length} หัวข้อ` : 'แตะหัวข้อที่จะเลือก';
+}
+
+function setMulti(on) {
+  if (!mapView) return;
+  if (on && outlineOn()) setMapView('map');
+  if (mapView.multi !== on) mapView.setMulti(on);
+  $('#map-dialog .mm-tools [data-mm="multi"]').setAttribute('aria-pressed', String(on));
+  $('#mm-pickbar').hidden = !on;
+  renderMapTools();
+}
+
+/** แผนที่ ⇄ โครงร่าง (the same map, the same selected topic). */
+function setMapView(kind) {
+  const map = mapOf();
+  if (!map || !mapView) return;
+  activeView()?.flush?.();
+  const sel = activeView()?.selected ?? null;
+  if (kind === 'outline') setMulti(false);
+  mapDialog.dataset.view = kind;
+  $('#mm-host').hidden = kind === 'outline';
+  $('#mm-outline').hidden = kind !== 'outline';
+  const b = $('[data-mm="view"]');
+  $('use', b).setAttribute('href', kind === 'outline' ? '#i-map' : '#i-list');
+  $('span', b).textContent = kind === 'outline' ? 'แผนที่' : 'โครงร่าง';
+  if (kind === 'outline') {
+    outlineView ??= new OutlineView($('#mm-outline'), {
+      onChange: mapChanged,
+      onSelect: () => renderMapTools(),
+      onCommand: mapCommand,
+      onMenu: (_, at) => openNodeMenu(at),
+      decor: mapDecor,
+    });
+    outlineView.selected = sel;
+    outlineView.set(map);
+    if (sel) $(`.ol-row[data-row="${CSS.escape(sel)}"]`)?.scrollIntoView({ block: 'center' });
+  } else {
+    mapView.selected = sel;
+    mapView.set(map);
+    if (sel) mapView.reveal(sel);
+    mapView.svg.focus({ preventScroll: true });
+  }
+  renderMapTools();
+}
+
+/** What the canvas and the outline ask of the app. */
+function mapCommand(cmd, id) {
+  if (cmd === 'undo') mapUndo(false);
+  if (cmd === 'redo') mapUndo(true);
+  if (cmd === 'tick') tickBranch(id);
+  if (cmd === 'open') openLinked(id);
+  if (cmd === 'copy') mapCopy(false);
+  if (cmd === 'cut') mapCopy(true);
+  if (cmd === 'buzz') buzz(12);
+  if (cmd === 'multi-off') setMulti(false);
+  if (cmd === 'paste-key') {
+    // the browser's paste event (text another app copied) comes first; without one, what was copied here
+    clearTimeout(pasteTimer);
+    pasteTimer = setTimeout(() => mapPaste(), 150);
+  }
+}
+
+/** ☐ on a branch: the task is done (or not done again). */
+function tickBranch(nodeId) {
+  const link = Mm.linkOf(nodeId);
+  const t = link?.kind === 'task' && state.tasks.find((x) => x.id === link.id);
+  if (!t) return openLinked(nodeId);
+  buzz(t.done ? 8 : 15);
+  mapStep(S.toggleDone(state, t.id), t.done ? 'ยกเลิกเสร็จ' : 'ติ๊กเสร็จ');
+}
+
+/** Opens a branch's task or note (over the map: closing it comes back here). */
+function openLinked(nodeId) {
+  const link = Mm.linkOf(nodeId);
+  if (!link) return;
+  if (link.kind === 'task' && state.tasks.some((t) => t.id === link.id)) return openTask(link.id);
+  if (link.kind === 'memo' && state.memos.some((m) => m.id === link.id)) return openNote(link.id);
+  toast(`ไม่พบ${link.kind === 'task' ? 'งาน' : 'โน้ต'}นี้ในเครื่องนี้ (ลบไปแล้ว หรือยังไม่ซิงก์มา)`, { label: 'เลิกเชื่อม', run: () => unlinkBranch(nodeId) });
+}
+
+function unlinkBranch(nodeId) {
+  const res = L.unlink(state, mapId, nodeId);
+  if (res.state === state) return;
+  activeView().selected = res.id;
+  mapStep(res.state, 'เลิกเชื่อม');
+}
+
+// ---- copy, cut and paste (Ctrl+C / X / V, and the branch menu) ----
+
+/** Text from another app as branches: an outline keeps its levels, plain lines are one branch each. */
+function textClip(text) {
+  const MARK = '⁣';
+  const b = Mm.fromOutline(text, MARK);
+  const root = Mm.rootOf(b);
+  const ids = root.text === MARK ? Mm.childrenOf(b, root.id).map((n) => n.id) : [root.id];
+  return ids.length ? Mm.copyBranches(b, ids) : null;
+}
+
+function mapCopy(cut) {
+  const view = activeView();
+  view.flush?.();
+  const map = mapOf();
+  const clip = Mm.copyBranches(map, view.selection());
+  if (!clip.tops.length) return;
+  const text = Mm.clipOutline(clip);
+  mapClip = { clip, text, cut };
+  copyText(text, ''); // other apps get it as an outline
+  const n = clip.tops.length;
+  const gone = cut ? clip.tops.filter((id) => map.nodes.find((x) => x.id === id)?.parent != null) : [];
+  if (!gone.length) {
+    toast(n > 1 ? `คัดลอก ${n} หัวข้อแล้ว` : 'คัดลอกแล้ว');
+    return;
+  }
+  const first = map.nodes.find((x) => x.id === gone[0]);
+  view.selected = first.parent;
+  if (view === mapView) mapView.picked.clear();
+  const step = mapStep(S.saveMap(state, Mm.removeNodes(map, gone)), 'ตัด');
+  toast(gone.length > 1 ? `ตัด ${gone.length} หัวข้อแล้ว เลือกที่วางแล้วกด วาง` : 'ตัดแล้ว เลือกที่วางแล้วกด วาง', { label: 'เลิกทำ', run: () => mapUndoStep(step) });
+}
+
+/** Pastes under the selected topic: what was copied here (links kept), or text from another app. */
+function mapPaste(text = null) {
+  clearTimeout(pasteTimer);
+  const view = activeView();
+  view.flush?.();
+  const map = mapOf();
+  if (!map) return;
+  const at = view.selected ?? Mm.rootOf(map).id;
+  const own = mapClip && (text == null || !text.trim() || text.trim() === mapClip.text.trim());
+  const clip = own ? mapClip.clip : text?.trim() ? textClip(text) : null;
+  if (!clip) {
+    toast('ยังไม่ได้คัดลอกหัวข้อไหน');
+    return;
+  }
+  // after ตัด the first วาง moves the branches (same ids, links and all); later ones are copies
+  const res = Mm.pasteBranches(map, at, clip, { keepIds: own && mapClip.cut });
+  if (own) mapClip.cut = false;
+  if (!res.ids.length) return;
+  view.selected = res.ids[0];
+  mapStep(S.saveMap(state, res.map), 'วาง');
+  if (view === mapView && res.ids.length > 1) mapView.selectMany(res.ids);
+}
+
+document.addEventListener('paste', (e) => {
+  if (!mapDialog.open || document.querySelectorAll('dialog[open]').length > 1) return;
+  if (e.target.closest?.('input, textarea, [contenteditable="true"]')) return;
+  e.preventDefault();
+  mapPaste(e.clipboardData?.getData('text/plain') ?? null);
+});
+
+/** วาง from the menu (a touch screen has no Ctrl+V): what was copied here, else the clipboard. */
+async function pasteFromMenu() {
+  if (mapClip) return mapPaste();
+  try {
+    const text = android?.readClipboard ? android.readClipboard() : await navigator.clipboard.readText();
+    mapPaste(text || null);
+  } catch {
+    toast('ยังไม่ได้คัดลอกหัวข้อไหน');
+  }
+}
+
+// ---- the branch menu (กิ่งนี้, a held finger, right-click) ----
+
+function openNodeMenu(at) {
+  const view = activeView();
+  view?.flush?.();
+  const map = mapOf();
+  const ids = view?.selection() ?? [];
+  if (!map || !ids.length) return;
+  const menu = $('#mm-node-menu');
+  const nodes = ids.map((id) => map.nodes.find((n) => n.id === id)).filter(Boolean);
+  const node = nodes[0];
+  const many = nodes.length > 1;
+  const info = many ? null : L.linkInfo(state, node);
+  const kids = !many && Mm.childrenOf(map, node.id).length > 0;
+  const loose = nodes.filter((n) => !Mm.linkOf(n));
+  const nonRoot = nodes.some((n) => n.parent != null);
+  const show = {
+    open: !!info && !info.missing,
+    task: !many && !info,
+    tasks: many ? loose.length > 0 : kids,
+    memo: !many && !info,
+    'memo-all': !many && !info && kids,
+    unlink: !!info,
+    ai: !many,
+    parent: nonRoot,
+    copy: true,
+    cut: nonRoot,
+    paste: !many,
+    dup: nonRoot,
+    multi: !outlineOn() && !mapView.multi,
+    delete: nonRoot,
+  };
+  for (const b of $$('[data-mmn]', menu)) b.hidden = !show[b.dataset.mmn];
+  const kind = info?.kind === 'memo' ? 'โน้ต' : 'งาน';
+  $('[data-mmn="open"]', menu).textContent = `เปิด${kind}`;
+  $('[data-mmn="unlink"]', menu).textContent = `เลิกเชื่อมกับ${kind} (${kind}ยังอยู่)`;
+  $('[data-mmn="tasks"]', menu).textContent = many ? `ทำเป็นงาน (${loose.length} หัวข้อ)…` : 'ทั้งกิ่งเป็นงาน…';
+  $('[data-mmn="delete"]', menu).textContent = many ? `ลบ ${nodes.length} หัวข้อ` : 'ลบ';
+  $('[data-mmn="ai"]', menu).textContent = node.parent == null ? 'ให้ AI ช่วยทั้งแมป…' : 'ให้ AI ช่วยกิ่งนี้…';
+  menu.showModal();
+  menu.dataset.openedAt = at.held ? String(Date.now()) : '0';
+  // next to the finger or pointer; above the button when asked from the toolbar
+  const r = menu.getBoundingClientRect();
+  const left = Math.max(12, Math.min(at.x - (at.above ? r.width / 2 : 0), innerWidth - r.width - 12));
+  let top = at.above ? at.y - r.height - 8 : at.y + 8;
+  if (top + r.height > innerHeight - 12) top = at.y - r.height - 8;
+  menu.style.left = `${left}px`;
+  menu.style.top = `${Math.max(12, top)}px`;
+}
+
+$('#mm-node-menu').addEventListener('click', (e) => {
+  const menu = $('#mm-node-menu');
+  const act = e.target.closest('[data-mmn]')?.dataset.mmn;
+  if (!act) return; // a tap outside closes it (the handler for every sheet)
+  // the finger that held a topic lets go over the menu: that is not a choice yet
+  if (Date.now() - Number(menu.dataset.openedAt ?? 0) < 500) return;
+  menu.close();
+  const view = activeView();
+  const map = mapOf();
+  const ids = view.selection();
+  const id = ids[0];
+  if (!map || !id) return;
+  if (act === 'open') openLinked(id);
+  if (act === 'task') branchToTasks([id], { ask: false });
+  if (act === 'tasks') branchToTasks(ids, { ask: true });
+  if (act === 'memo') branchToMemo(id);
+  if (act === 'memo-all') openMemoAll(id);
+  if (act === 'unlink') unlinkBranch(id);
+  if (act === 'ai') openMapAi(id);
+  if (act === 'parent') view.addParent();
+  if (act === 'copy') mapCopy(false);
+  if (act === 'cut') mapCopy(true);
+  if (act === 'paste') pasteFromMenu();
+  if (act === 'dup') view.duplicate();
+  if (act === 'multi') setMulti(true);
+  if (act === 'delete') view.remove();
+});
+
+// ---- branches → tasks and notes ----
+
+/** One branch straight into a task; a whole branch (or several picked) through a list to tick. */
+function branchToTasks(ids, { ask }) {
+  const map = mapOf();
+  if (!ask) return makeTasks([ids[0]]);
+  const rows = ids.length > 1 ? ids.flatMap((id) => L.branchRows(map, id).slice(0, 1)).map((r) => ({ ...r, depth: 0, checked: !r.linked })) : L.branchRows(map, ids[0]);
+  $('#mm-convert-list').innerHTML = rows
+    .map((r) => {
+      const when = r.when?.day ? `<small class="when">${esc(describeWhen(r.when.day, r.when.time, today))}</small>` : '';
+      const note = r.linked ? '<small>เป็นงานหรือโน้ตอยู่แล้ว</small>' : when;
+      return `<li class="${r.linked ? 'off' : ''}"><label style="--depth:${r.depth}"><input type="checkbox" value="${esc(r.id)}"${r.checked ? ' checked' : ''}${r.linked ? ' disabled' : ''}><span class="pick-text"><span>${esc((r.when?.day && r.when.text) || r.text)}</span>${note}</span></label></li>`;
+    })
+    .join('');
+  countConvert();
+  $('#mm-convert').showModal();
+}
+
+function countConvert() {
+  const n = $$('#mm-convert-list input:checked').length;
+  $('#mm-convert-ok').textContent = n ? `ทำเป็นงาน ${n} อย่าง` : 'ติ๊กอย่างน้อยหนึ่งหัวข้อ';
+  $('#mm-convert-ok').disabled = !n;
+}
+$('#mm-convert-list').addEventListener('change', countConvert);
+$('#mm-convert-form').addEventListener('submit', () => {
+  makeTasks($$('#mm-convert-list input:checked').map((i) => i.value));
+});
+
+function makeTasks(nodeIds) {
+  const map = mapOf();
+  if (!map || !nodeIds.length) return;
+  const res = L.toTasks(state, map.id, nodeIds);
+  if (!res.tasks.length) {
+    toast('หัวข้อนี้เป็นงานหรือโน้ตอยู่แล้ว');
+    return;
+  }
+  const view = activeView();
+  if (view.selected && !res.state.maps.find((m) => m.id === map.id).nodes.some((n) => n.id === view.selected)) view.selected = res.ids[0];
+  if (view === mapView) mapView.picked.clear();
+  const step = mapStep(res.state, res.tasks.length > 1 ? `ทำเป็นงาน ${res.tasks.length} อย่าง` : 'ทำเป็นงาน');
+  const t = state.tasks.find((x) => x.id === res.tasks[0]);
+  const when = res.tasks.length === 1 && t?.day ? ` (${describeWhen(t.day, t.time, today)})` : '';
+  toast(res.tasks.length > 1 ? `ทำเป็นงานแล้ว ${res.tasks.length} อย่าง ติ๊กเสร็จได้จากแมป` : `ทำเป็นงานแล้ว${when}`, { label: 'เลิกทำ', run: () => mapUndoStep(step) });
+}
+
+function branchToMemo(nodeId, opts = {}) {
+  const map = mapOf();
+  const res = L.toMemo(state, map.id, nodeId, opts);
+  if (res.state === state) return;
+  activeView().selected = res.id;
+  const step = mapStep(res.state, 'ทำเป็นโน้ต');
+  toast('ทำเป็นโน้ตแล้ว แตะไอคอนบนกิ่งเพื่อเปิด', { label: 'เลิกทำ', run: () => mapUndoStep(step) });
+}
+
+let memoAll = { id: null, list: true };
+
+function openMemoAll(nodeId) {
+  const map = mapOf();
+  const deep = Mm.childrenOf(map, nodeId).some((c) => Mm.childrenOf(map, c.id).length);
+  memoAll = { id: nodeId, list: !deep };
+  renderMemoAll();
+  $('#mm-memo').showModal();
+}
+
+function renderMemoAll() {
+  for (const b of $$('[data-memo-kind]')) b.setAttribute('aria-checked', String((b.dataset.memoKind === 'list') === memoAll.list));
+  const m = L.branchMemo(mapOf(), memoAll.id, { whole: true, list: memoAll.list });
+  const body = m.list ? m.text.replace(/^\[ \] /gm, '☐ ') : m.text;
+  $('#mm-memo-preview').textContent = `${m.title}\n\n${body}`;
+}
+
+$('#mm-memo').addEventListener('click', (e) => {
+  const kind = e.target.closest('[data-memo-kind]')?.dataset.memoKind;
+  if (!kind) return;
+  memoAll.list = kind === 'list';
+  renderMemoAll();
+});
+$('#mm-memo-form').addEventListener('submit', () => branchToMemo(memoAll.id, { whole: true, list: memoAll.list }));
+
+// ---- putting tasks and notes into a map (a new one, or the open one) ----
+
+let pick = { into: null, under: null, kind: 'all', chosen: new Set() };
+
+function openPicker({ into = null, under = null } = {}) {
+  pick = { into, under, kind: 'all', chosen: new Set() };
+  const form = $('#pick-form');
+  form.title.value = '';
+  form.q.value = '';
+  $('#pick-name').hidden = !!into;
+  const map = into && state.maps.find((m) => m.id === into);
+  const node = map && map.nodes.find((n) => n.id === under);
+  $('#pick-into').hidden = !map;
+  if (map) $('#pick-into').textContent = `เพิ่มเป็นกิ่งย่อยของ “${(node ?? Mm.rootOf(map)).text}”`;
+  $('#pick-title').textContent = map ? 'เพิ่มเข้ามายด์แมปนี้' : 'รวมเป็นมายด์แมป';
+  renderPicker();
+  $('#pick-dialog').showModal();
+}
+
+function pickItems() {
+  const inMap = new Set((pick.into ? state.maps.find((m) => m.id === pick.into)?.nodes ?? [] : []).map((n) => Mm.linkOf(n)).filter(Boolean).map((l) => `${l.kind}:${l.id}`));
+  const tasks = state.tasks
+    .filter((t) => !t.done)
+    .sort((a, b) => (a.day ?? '9999').localeCompare(b.day ?? '9999') || b.createdAt - a.createdAt)
+    .map((t) => ({ kind: 'task', id: t.id, text: t.text, sub: t.day ? describeWhen(t.day, t.time, today) : 'กล่องรับ' }));
+  const memos = state.memos
+    .filter((m) => !m.trashedAt && !m.archived)
+    .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.updatedAt - a.updatedAt)
+    .map((m) => {
+      const label = L.memoLabel(m);
+      const rest = (m.list ? N.plainText(m.text) : m.text).replace(/\s+/g, ' ').trim();
+      return { kind: 'memo', id: m.id, text: label, sub: rest && rest !== label ? rest.slice(0, 80) : (m.labels ?? []).join(' · ') };
+    });
+  return [...tasks, ...memos].map((it) => ({ ...it, key: `${it.kind}:${it.id}`, there: inMap.has(`${it.kind}:${it.id}`) }));
+}
+
+function renderPicker() {
+  const q = $('#pick-form').q.value.trim().toLowerCase();
+  for (const b of $$('[data-pick-kind]')) {
+    const on = b.dataset.pickKind === pick.kind;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-checked', String(on));
+  }
+  const items = pickItems().filter((it) => (pick.kind === 'all' || it.kind === pick.kind) && (!q || `${it.text} ${it.sub}`.toLowerCase().includes(q)));
+  $('#pick-list').innerHTML = items.length
+    ? items
+        .map(
+          (it) =>
+            `<li class="${it.there ? 'off' : ''}"><label><input type="checkbox" value="${esc(it.key)}"${pick.chosen.has(it.key) ? ' checked' : ''}${it.there ? ' disabled' : ''}>${icon(it.kind === 'task' ? 'i-tasks' : 'i-note').replace('<svg', '<svg class="kind"')}<span class="pick-text"><span>${esc(it.text)}</span><small>${esc(it.there ? 'อยู่ในแมปนี้แล้ว' : it.sub)}</small></span></label></li>`,
+        )
+        .join('')
+    : `<li class="empty-row">${q ? 'ไม่เจอที่ตรงกับคำค้น' : 'ยังไม่มีงานหรือโน้ต'}</li>`;
+  countPick();
+}
+
+function countPick() {
+  const n = pick.chosen.size;
+  $('#pick-ok').disabled = !n;
+  $('#pick-ok').textContent = n ? (pick.into ? `เพิ่ม ${n} อย่าง` : `รวม ${n} อย่างเป็นมายด์แมป`) : 'เลือกอย่างน้อยหนึ่งอย่าง';
+}
+
+$('#pick-form').q.addEventListener('input', renderPicker);
+$('#pick-dialog').addEventListener('click', (e) => {
+  const kind = e.target.closest('[data-pick-kind]')?.dataset.pickKind;
+  if (!kind) return;
+  pick.kind = kind;
+  renderPicker();
+});
+$('#pick-list').addEventListener('change', (e) => {
+  const key = e.target.value;
+  if (!key) return;
+  if (e.target.checked) pick.chosen.add(key);
+  else pick.chosen.delete(key);
+  countPick();
+});
+$('#pick-form').title.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.isComposing) e.preventDefault();
+});
+$('#pick-form').addEventListener('submit', () => {
+  const picks = [...pick.chosen].map((key) => {
+    const i = key.indexOf(':');
+    return { kind: key.slice(0, i), id: key.slice(i + 1) };
+  });
+  if (!picks.length) return;
+  if (pick.into) {
+    const res = L.combine(state, picks, { into: pick.into, under: pick.under });
+    if (!res.ids.length) return;
+    activeView().selected = res.ids[0];
+    const step = mapStep(res.state, `เพิ่ม ${res.ids.length} อย่างเข้าแมป`);
+    toast(`เพิ่ม ${res.ids.length} อย่างแล้ว`, { label: 'เลิกทำ', run: () => mapUndoStep(step) });
+    return;
+  }
+  const res = L.combine(state, picks, { title: $('#pick-form').title.value.trim() || 'รวมหลายเรื่อง' });
+  commit(res.state, { undoable: true });
+  openMap(res.mapId);
+  toast(`รวม ${res.ids.length} อย่างเป็นมายด์แมปแล้ว`, { label: 'เลิกทำ', run: undo });
+});
+
+// ---- help from an AI: a prompt to copy (any chat AI, free plans work), or the person's own key ----
+
+let mapAi = { node: null, job: 'expand', busy: false };
+
+function openMapAi(nodeId = null) {
+  const map = mapOf();
+  if (!map) return;
+  const root = Mm.rootOf(map);
+  mapAi = { node: nodeId ?? root.id, job: 'expand', busy: false };
+  $('#mm-ai-form').answer.value = '';
+  $('#mm-ai-apps').innerHTML = [
+    ...Object.entries(C.CHAT_APPS).map(([k, a]) => `<a class="secondary link-btn" href="${esc(a.url)}" target="_blank" rel="noopener" data-ai-app="${k}">${icon('i-copy')}<span>คัดลอก แล้วเปิด ${esc(a.name)}</span></a>`),
+    `<button type="button" class="secondary" data-ai-app="">${icon('i-copy')}<span>คัดลอกอย่างเดียว</span></button>`,
+  ].join('');
+  renderMapAi();
+  $('#mm-ai').showModal();
+}
+
+function renderMapAi() {
+  const map = mapOf();
+  if (!map) return;
+  const node = map.nodes.find((n) => n.id === mapAi.node) ?? Mm.rootOf(map);
+  const whole = mapAi.job === 'regroup';
+  $('#mm-ai-target').textContent = whole ? `ทั้งแมป “${Mm.titleOf(map)}” (กิ่งที่เป็นงานหรือโน้ตยังเชื่อมอยู่)` : `กิ่ง “${node.text}” · คำตอบจะเพิ่มเป็นกิ่งย่อยของกิ่งนี้`;
+  $('#mm-ai-jobs').innerHTML = Object.entries(C.BRANCH_JOBS)
+    .map(([k, j]) => `<button type="button" class="chip${k === mapAi.job ? ' on' : ''}" role="radio" aria-checked="${k === mapAi.job}" data-ai-job="${k}">${esc(j.label)}</button>`)
+    .join('');
+  $('#mm-ai-hint').textContent = C.BRANCH_JOBS[mapAi.job].hint;
+  const cfg = aiCfg();
+  const direct = $('[data-ai="direct"]');
+  direct.hidden = !cfg;
+  direct.disabled = mapAi.busy;
+  $('span', direct).textContent = mapAi.busy ? `${aiName()} กำลังคิด…` : `ให้ ${aiName()} ทำเลย`;
+}
+
+const mapAiPrompt = () => C.branchPrompt(mapOf(), mapAi.node, mapAi.job, { today: longDate(today) });
+
+$('#mm-ai').addEventListener('click', async (e) => {
+  const job = e.target.closest('[data-ai-job]')?.dataset.aiJob;
+  if (job) {
+    mapAi.job = job;
+    renderMapAi();
+    return;
+  }
+  const app = e.target.closest('[data-ai-app]');
+  if (app) {
+    // the link opens the chat app; the prompt is on the clipboard to paste there
+    copyText(mapAiPrompt(), app.dataset.aiApp ? 'คัดลอกคำสั่งแล้ว วางในแชตแล้วกดส่ง' : 'คัดลอกคำสั่งแล้ว');
+    return;
+  }
+  if (e.target.closest('[data-ai="direct"]')) {
+    const cfg = aiCfg();
+    if (!cfg || mapAi.busy) return;
+    mapAi.busy = true;
+    renderMapAi();
+    try {
+      const reply = await Ai.ask({ ...cfg, prompt: mapAiPrompt() });
+      if (applyMapAi(reply)) $('#mm-ai').close();
+    } catch (err) {
+      toast(err?.message || 'AI ตอบไม่สำเร็จ');
+    } finally {
+      mapAi.busy = false;
+      renderMapAi();
+    }
+  }
+});
+
+$('#mm-ai-form').addEventListener('submit', (e) => {
+  if (!applyMapAi($('#mm-ai-form').answer.value)) e.preventDefault();
+});
+
+/** An AI's answer into the map: new branches under the branch (or, to regroup, the whole map anew). */
+function applyMapAi(text) {
+  const map = mapOf();
+  if (!map || !text?.trim()) {
+    toast('วางคำตอบของ AI ก่อน');
+    return false;
+  }
+  const outline = C.readPasted(text).outline || text;
+  if (mapAi.job === 'regroup') return replaceMap(map.id, outline, 'จัดกลุ่มใหม่แล้ว');
+  const branch = Mm.fromOutline(outline, '⁣');
+  if (branch.nodes.length < 2) {
+    toast('ไม่เจอโครงร่างในคำตอบนี้ (ต้องมี # หัวข้อ และ - กิ่ง)');
+    return false;
+  }
+  const res = Mm.graft(map, mapAi.node, branch);
+  if (!res.ids.length) {
+    toast('คำตอบนี้ไม่มีกิ่งใหม่ที่ยังไม่มีในแมป');
+    return false;
+  }
+  activeView().selected = res.ids[0];
+  const step = mapStep(S.saveMap(state, res.map), `AI เพิ่ม ${res.ids.length} กิ่ง`);
+  toast(`เพิ่ม ${res.ids.length} กิ่งใหม่แล้ว`, { label: 'เลิกทำ', run: () => mapUndoStep(step) });
+  return true;
+}
+
+// ---- making maps ----
 
 /** A memo as a mind map: a list stays a list, plain text is read like a recording (no AI). */
 function memoToMap(id) {
   const memo = state.memos.find((m) => m.id === id);
   if (!memo) return;
-  // a checklist is a list of branches; other notes are read like a recording
-  const text = (memo.list ? N.listItems(memo.text).map((it) => `- ${it.text}`).join('\n') : memo.text).trim();
-  const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
-  const BULLET = /^(?:[-*+•]|\d{1,3}[.)]|#{1,6})\s/;
-  const first = !memo.title && lines.length > 1 && lines[0].length <= 60 && !BULLET.test(lines[0]) ? lines[0] : '';
-  const head = memo.title || first;
-  let map;
-  if (lines.filter((l) => BULLET.test(l)).length >= 2) map = Mm.fromOutline(text, head || 'โน้ต');
-  else {
-    const a = Sum.analyze(first ? lines.slice(1).join('\n') : text, { title: head || 'โน้ต', now: memo.updatedAt ?? Date.now() });
-    if (!a) {
-      toast('ข้อความสั้นเกินไปที่จะทำมายด์แมป');
-      return;
-    }
-    map = Sum.toMindMap(a, Date.now());
+  const made = L.memoMap(memo);
+  if (!made) {
+    toast('ข้อความสั้นเกินไปที่จะทำมายด์แมป');
+    return;
   }
-  map = { ...map, source: { kind: 'memo', id } };
+  const map = { ...made, source: { kind: 'memo', id } };
   commit(S.saveMap(state, map), { undoable: true });
   openMap(map.id);
+}
+
+/** A big task as a map whose main topic is the task: break it into branches (or open the one there). */
+function taskToMap(taskId) {
+  const res = L.taskMap(state, taskId);
+  if (!res.mapId) return;
+  if (res.created) commit(res.state, { undoable: true });
+  const root = Mm.rootOf(state.maps.find((m) => m.id === res.mapId)).id;
+  openMap(res.mapId, { select: root });
+  if (res.created) toast('เพิ่มกิ่งย่อยด้วยปุ่ม “ย่อย” หรือ Tab', { label: 'เลิกทำ', run: undo });
 }
 
 function newMindMap(title = 'หัวข้อหลัก', outline = '') {
@@ -5431,23 +6069,57 @@ function newMindMap(title = 'หัวข้อหลัก', outline = '') {
     });
 }
 
+// ---- the toolbar and the ⋮ menu ----
+
+// a tap on the toolbar keeps the outline row's keyboard up
+for (const type of ['pointerdown', 'mousedown'])
+  $('#map-dialog .mm-tools').addEventListener(type, (e) => {
+    if (outlineOn() && e.target.closest('button')) e.preventDefault();
+  });
+
 mapDialog.addEventListener('click', (e) => {
-  const act = e.target.closest('[data-mm]')?.dataset.mm;
-  if (!act || !mapView) return;
-  if (act === 'child') mapView.addChild();
-  if (act === 'sibling') mapView.addSibling();
-  if (act === 'edit') mapView.edit();
-  if (act === 'fold') mapView.toggle();
-  if (act === 'delete') mapView.remove();
+  const b = e.target.closest('[data-mm]');
+  const act = b?.dataset.mm;
+  if (!act || !mapView || b.disabled) return;
+  const view = activeView();
+  if (act === 'undo') mapUndo(false);
+  if (act === 'redo') mapUndo(true);
+  if (act === 'child') view.addChild();
+  if (act === 'sibling') view.addSibling();
+  if (act === 'edit') view.edit();
+  if (act === 'indent') outlineView?.indent();
+  if (act === 'outdent') outlineView?.outdent();
+  if (act === 'fold') view.toggle();
+  if (act === 'delete') view.remove();
   if (act === 'fit') mapView.fit();
+  if (act === 'open') openLinked(view.selected);
+  if (act === 'multi') setMulti(!mapView.multi);
+  if (act === 'view') setMapView(outlineOn() ? 'map' : 'outline');
+  if (act === 'node-menu') {
+    const r = b.getBoundingClientRect();
+    openNodeMenu({ x: r.left + r.width / 2, y: r.top, above: true });
+  }
   if (act === 'more') {
-    $('[data-mmm="layout"]').textContent = state.maps.find((m) => m.id === mapId)?.layout === 'right' ? 'จัดกิ่งสองข้าง' : 'จัดกิ่งไปทางขวาทั้งหมด';
+    $('[data-mmm="layout"]').textContent = mapOf()?.layout === 'right' ? 'จัดกิ่งสองข้าง' : 'จัดกิ่งไปทางขวาทั้งหมด';
     $('#mm-menu').showModal();
+  }
+});
+
+// Ctrl+Z / Ctrl+Y anywhere on the map screen (the canvas and the outline handle their own keys)
+mapDialog.addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.target.closest('input, textarea, svg') || e.target.closest('.ol')) return;
+  const k = e.key.toLowerCase();
+  if (k === 'z' || k === 'y') {
+    e.preventDefault();
+    mapUndo(k === 'y' || e.shiftKey);
   }
 });
 
 mapDialog.addEventListener('close', () => {
   mapView?.editing?.blur();
+  outlineView?.flush();
+  mapView?.endDrag(false);
+  setMulti(false);
   mapId = null;
   render();
 });
@@ -5459,8 +6131,12 @@ $('#mm-menu').addEventListener('click', async (e) => {
     return;
   }
   $('#mm-menu').close();
-  const map = state.maps.find((m) => m.id === mapId);
+  const map = mapOf();
   if (!map) return;
+  if (act === 'add') openPicker({ into: map.id, under: activeView().selected });
+  if (act === 'ai') openMapAi(activeView().selected);
+  if (act === 'open-all') activeView().foldAll(false);
+  if (act === 'fold-all') activeView().foldAll(true);
   if (act === 'png') {
     const blob = await mapView.png();
     const name = `${Mm.titleOf(map).replace(/[\\/:*?"<>|]/g, ' ').slice(0, 60)}.png`;
@@ -5485,35 +6161,19 @@ $('#mm-menu').addEventListener('click', async (e) => {
   if (act === 'copy') copyText(Mm.toOutline(map), 'คัดลอกโครงร่างแล้ว');
   if (act === 'layout') {
     const { layout, ...rest } = map;
-    const next = { ...rest, ...(layout === 'right' ? {} : { layout: 'right' }), updatedAt: Date.now() };
-    commit(S.saveMap(state, next));
-    mapView.set(next, { fit: true });
+    mapStep(S.saveMap(state, { ...rest, ...(layout === 'right' ? {} : { layout: 'right' }), updatedAt: Date.now() }), 'จัดกิ่ง');
+    mapView.fit(32, { readable: true });
   }
   if (act === 'paste') {
     $('#paste-form').outline.value = '';
     $('#paste-dialog').showModal();
   }
-  if (act === 'claude') openClaude('', { job: { kind: 'map', id: map.id } });
   if (act === 'delete') {
     mapDialog.close();
     commit(S.deleteMap(state, map.id), { undoable: true });
     toast('ลบมายด์แมปแล้ว', { label: 'เลิกทำ', run: undo });
   }
 });
-
-/** "ให้ Claude ขยายความ" in the app, with the person's own API key (optional). */
-async function expandMapApi(id) {
-  const map = state.maps.find((m) => m.id === id);
-  if (!map) return;
-  toast('Claude กำลังขยายความ…');
-  try {
-    const note = C.readNote(await claudeFinal(C.noteRequest({ model: claudeCfg.model, kind: 'มายด์แมป', text: Mm.toOutline(map), today: longDate(today) })));
-    if (!note.map) throw new Error(note.note || 'Claude ไม่ได้ส่งมายด์แมปกลับมา');
-    replaceMap(id, Mm.toOutline(note.map), 'ขยายความแล้ว');
-  } catch (err) {
-    toast(err?.message || 'ไม่สำเร็จ');
-  }
-}
 
 $('#paste-form').addEventListener('submit', () => {
   const text = $('#paste-form').outline.value;
@@ -5528,6 +6188,7 @@ $('#view-notes').addEventListener('click', (e) => {
   const create = e.target.closest('[data-create]')?.dataset.create;
   if (create === 'record') startRecording();
   if (create === 'map') newMindMap();
+  if (create === 'combine') openPicker();
   if (create === 'note') openNote();
   if (create === 'list') openNote(null, { list: true });
   if (create === 'draw' || create === 'image' || create === 'camera') openNote(null, { then: create });

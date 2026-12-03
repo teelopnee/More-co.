@@ -5,6 +5,7 @@ import { addDays, dayKey, diffDays, isRepeat, nextOccurrence, toTimestamp } from
 import { MONEY_CATS, SHOP_SECTIONS, shopSection } from './sort.js';
 import { mapText, sanitizeMap } from './mindmap.js';
 import { cleanExtras, expired, isEmptyNote, noteText, visibleNotes } from './notes.js';
+import { unknownFields } from './fields.js';
 
 export const STORAGE_KEY = 'paewai:v1';
 export const FOCUS_PRESETS = [5, 15, 25, 50];
@@ -30,6 +31,13 @@ export function emptyState() {
   };
 }
 
+// The fields each kind of item is rebuilt from; anything else is kept as it is (lib/fields.js).
+const TASK_KEYS = new Set(['id', 'text', 'day', 'time', 'done', 'doneAt', 'createdAt', 'alerted', 'repeat', 'streak', 'lastDoneAt', 'snoozeAt', 'updatedAt']);
+export const MEMO_KEYS = new Set(['id', 'text', 'pinned', 'title', 'color', 'labels', 'images', 'list', 'archived', 'trashedAt', 'createdAt', 'updatedAt']);
+const SHOP_KEYS = new Set(['id', 'text', 'cat', 'done', 'doneAt', 'createdAt', 'updatedAt']);
+const MONEY_KEYS = new Set(['id', 'text', 'amount', 'cat', 'at', 'updatedAt']);
+const REC_KEYS = new Set(['id', 'title', 'at', 'durationMs', 'mime', 'parts', 'device', 'origin', 'transcript', 'marks', 'times', 'summary', 'mapId', 'createdAt', 'updatedAt']);
+
 let counter = 0;
 export function uid(now = Date.now()) {
   counter = (counter + 1) % 1296;
@@ -50,6 +58,7 @@ export function sanitize(raw) {
     seen.add(id);
     const day = isDay(t.day) ? t.day : null;
     state.tasks.push({
+      ...unknownFields(t, TASK_KEYS),
       id,
       text: t.text.trim().slice(0, 2000),
       day,
@@ -76,11 +85,12 @@ export function sanitize(raw) {
     if (!m || typeof m.text !== 'string') continue;
     const extras = cleanExtras(m);
     if (isEmptyNote({ ...extras, text: m.text })) continue;
-    state.memos.push({ id: freshId(m.id), text: m.text.slice(0, 20_000), pinned: !!m.pinned, ...extras, createdAt: when(m.createdAt), updatedAt: when(m.updatedAt ?? m.createdAt) });
+    state.memos.push({ ...unknownFields(m, MEMO_KEYS), id: freshId(m.id), text: m.text.slice(0, 20_000), pinned: !!m.pinned, ...extras, createdAt: when(m.createdAt), updatedAt: when(m.updatedAt ?? m.createdAt) });
   }
   for (const i of Array.isArray(raw.shop) ? raw.shop : []) {
     if (!i || typeof i.text !== 'string' || !i.text.trim()) continue;
     state.shop.push({
+      ...unknownFields(i, SHOP_KEYS),
       id: freshId(i.id),
       text: i.text.trim().slice(0, 200),
       cat: SHOP_SECTIONS.includes(i.cat) ? i.cat : shopSection(i.text),
@@ -93,6 +103,7 @@ export function sanitize(raw) {
   for (const e of Array.isArray(raw.money) ? raw.money : []) {
     if (!e || !Number.isFinite(e.amount) || e.amount <= 0) continue;
     state.money.push({
+      ...unknownFields(e, MONEY_KEYS),
       id: freshId(e.id),
       text: typeof e.text === 'string' && e.text.trim() ? e.text.trim().slice(0, 200) : 'รายจ่าย',
       amount: Math.round(e.amount * 100) / 100,
@@ -105,6 +116,7 @@ export function sanitize(raw) {
     if (!r || typeof r !== 'object') continue;
     const at = when(r.at);
     state.recs.push({
+      ...unknownFields(r, REC_KEYS),
       id: freshId(r.id),
       title: typeof r.title === 'string' && r.title.trim() ? r.title.trim().slice(0, 200) : 'บันทึกเสียง',
       at,
@@ -369,7 +381,7 @@ export function patchMemo(state, id, changes, now = Date.now()) {
   const text = String(merged.text ?? '').trim().slice(0, 20_000);
   const extras = cleanExtras(merged);
   if (isEmptyNote({ ...extras, text })) return deleteMemo(state, id);
-  const next = { id: cur.id, text, pinned: !!merged.pinned, ...extras, createdAt: cur.createdAt, updatedAt: now };
+  const next = { ...unknownFields(cur, MEMO_KEYS), id: cur.id, text, pinned: !!merged.pinned, ...extras, createdAt: cur.createdAt, updatedAt: now };
   // nothing changed: keep the note (and its place in the list) as it is
   const same = (a, b) => JSON.stringify({ ...a, updatedAt: 0 }) === JSON.stringify({ ...b, updatedAt: 0 });
   if (same(cur, next)) return state;

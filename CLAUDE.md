@@ -35,6 +35,11 @@ computer and writes in Thai; reply in Thai.
     checklist (`list: true`, lines "[ ] x" / "[x] y"), archive, a 7-day bin, and pictures. A note holds
     only `images: [{ id, w, h }]`; the files live in IndexedDB (`src/lib/media.js`, `paewai-media`) and
     in the sync repo as `media/<id>.jpg|png`, sent after the JSON so a picture there always has its note.
+    Maps edit like XMind (`src/mapview.js` canvas: drag & drop, multi-select, copy/paste; `src/outlineview.js`
+    outline) with multi-step undo/redo as patches (`src/lib/history.js`). Branches link to tasks and notes
+    through the node id, `t~<taskId>~xxxx` / `m~<memoId>~xxxx` (`src/lib/maplinks.js`), because older devices
+    (the APK in particular) rebuild each item from the fields they know and drop the rest; from this version
+    `src/lib/fields.js` keeps unknown fields, but new fields are only safe once every device has updated.
     The font is Sarabun, shipped in `src/fonts/` (OFL).
   - `apps/paewai-notch/`: the same แปะไว้ as an Android app (Java, Gradle in `android/`) with a pill
     over the camera notch (accessibility overlay) and a drop-down panel; it bundles `../paewai/src`

@@ -281,7 +281,10 @@ export const DATA_GUIDE = `# แปะไว้ — ข้อมูล
 - \`shop\`: ของต้องซื้อ \`{ id, text, cat, done, doneAt, createdAt, updatedAt }\`
 - \`money\`: รายจ่าย \`{ id, text, amount (บาท), cat, at, updatedAt }\`
 - \`recs\`: บันทึกเสียง \`{ id, title, at, durationMs, transcript, summary, mapId, device, marks, times }\` (marks = จุดที่ปักหมุดเป็นมิลลิวินาที, times = [ตำแหน่งตัวอักษร, มิลลิวินาที]; ไฟล์เสียงอยู่ในเครื่องที่อัด ไม่อยู่ใน repo)
-- \`maps\`: มายด์แมป \`{ id, nodes: [{ id, parent, text }], source, createdAt, updatedAt }\` โหนดที่ \`parent: null\` คือหัวข้อกลาง
+- \`maps\`: มายด์แมป \`{ id, nodes: [{ id, parent, text, collapsed }], source, createdAt, updatedAt }\` โหนดที่ \`parent: null\` คือหัวข้อกลาง
+  - \`source\`: แมปนี้ทำจากอะไร \`{ kind: "rec" | "memo" | "task", id }\` หรือ \`null\` (แมปที่สร้างเองหรือรวมหลายอย่าง)
+  - กิ่งที่ผูกกับงานหรือโน้ตเก็บการผูกไว้ใน \`id\` ของโหนด: \`t~<id งาน>~xxxx\` หรือ \`m~<id โน้ต>~xxxx\` (ข้อความของกิ่งกับงาน/ชื่อโน้ตตรงกันเสมอ)
+- ช่องที่แอปไม่รู้จักในแต่ละรายการถูกเก็บไว้ตามเดิม (ตั้งแต่รุ่นที่มี \`lib/fields.js\`)
 - \`notes\`: บันทึกประจำวัน \`{ "YYYY-MM-DD": "ข้อความ" }\` และ \`notesAt\` เวลาที่แก้ล่าสุดของแต่ละวัน
 - \`focusLog\`: เวลาโฟกัสต่อวัน (มิลลิวินาที) · \`settings\`: ค่าที่ใช้ร่วมกัน เช่น \`budget\` (งบต่อเดือน)
 - \`tomb\`: \`{ id: เวลาที่ลบ }\` ของที่ถูกลบ เพื่อไม่ให้เครื่องอื่นเอากลับมา

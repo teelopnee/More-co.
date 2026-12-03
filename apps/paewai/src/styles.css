@@ -1071,6 +1071,10 @@ dialog { overflow-y: auto; overscroll-behavior: contain; }
 .create-icon { display: grid; place-items: center; width: 46px; height: 46px; flex: none; border-radius: 50%; color: #fff; }
 .create.rec .create-icon { background: linear-gradient(145deg, #ff6b5e, #ef3b2f); }
 .create.map .create-icon { background: linear-gradient(145deg, #7e8cff, #5a5ff0); }
+.create.combine .create-icon { background: linear-gradient(145deg, #3fd39a, #14a874); }
+.create.combine { grid-column: 1 / -1; min-height: 60px; padding-block: 10px; }
+.create.combine .create-icon { width: 40px; height: 40px; }
+@media (min-width: 640px) { .create-row { grid-template-columns: 1fr 1fr 1fr; } .create.combine { grid-column: auto; min-height: 76px; } .create.combine .create-icon { width: 46px; height: 46px; } }
 .create-icon svg { width: 24px; height: 24px; }
 .create-text { display: grid; gap: 1px; min-width: 0; }
 .create-text strong { font-size: 17px; font-weight: 700; }
@@ -1241,7 +1245,106 @@ dialog.full[open] { animation: full-in .38s var(--ease); }
 .mm-tools button svg { width: 22px; height: 22px; }
 .mm-tools button:disabled { opacity: .35; }
 .mm-tools .danger { color: var(--late); }
-.mm-sep { width: 1px; margin: 8px 2px; background: var(--line); }
+.mm-sep { width: 1px; margin: 8px 2px; background: var(--line); flex: none; }
+.mm-tools { justify-content: safe center; }
+.mm-tools button { flex: none; }
+.mm-tools button[aria-pressed="true"] { background: var(--tint); color: var(--primary-text); }
+.mm-tools button[hidden] { display: none; }
+.map-sheet[data-view="outline"] .mm-tools [data-show="map"],
+.map-sheet:not([data-view="outline"]) .mm-tools [data-show="outline"] { display: none; }
+.full-bar .icon-btn:disabled { opacity: .3; }
+
+/* linked branches: a box to tick for a task, a page for a note, the day underneath */
+.mm-glyph { cursor: pointer; }
+.mm-hit { fill: transparent; }
+.mm-box2, .mm-page { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.mm-glyph { color: var(--ink); }
+.mm-node.d0 .mm-glyph { color: #fff; }
+.mm-node.d1 .mm-glyph, .mm-node.d2 .mm-glyph { color: var(--c, var(--primary)); }
+.mm-node.done .mm-box2 { fill: currentColor; }
+.mm-tick { fill: none; stroke: var(--card); stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.mm-node.d0.done .mm-tick { stroke: var(--primary); }
+.mm-node.done .mm-text { opacity: .55; text-decoration: line-through; }
+.mm-gone { color: var(--faint) !important; }
+.mm-node.gone .mm-text { opacity: .6; }
+.mm-sub { fill: var(--dim); font-family: var(--font); }
+.mm-sub.late { fill: var(--late); }
+.mm-node.d0 .mm-sub { fill: #fff; opacity: .85; }
+.mm-host { --mm-dim: var(--dim); }
+
+/* dragging: the moving topics fade, the target lights up, a line shows where it goes */
+.mm-node.lifted { opacity: .3; }
+.mm-node.held .mm-box { stroke: var(--control); stroke-width: 3; stroke-dasharray: 5 4; }
+.mm-node.drop .mm-box { stroke: var(--control); stroke-width: 3.5; fill: color-mix(in srgb, var(--control) 14%, var(--card)); }
+.mm-drop-line { stroke: var(--control); stroke-width: 4; stroke-linecap: round; fill: none; }
+.mm-ghost { pointer-events: none; }
+.mm-ghost rect { fill: var(--card); stroke: var(--control); stroke-width: 2; filter: drop-shadow(0 8px 16px rgb(0 0 0 / 22%)); }
+.mm-ghost text { fill: var(--ink); font-family: var(--font); }
+
+.mm-pickbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 auto 8px;
+  padding: 6px 6px 6px 16px;
+  border-radius: 20px;
+  background: var(--tint);
+  color: var(--primary-text);
+  font-weight: 700;
+  max-width: calc(100% - 20px);
+}
+.mm-pickbar[hidden] { display: none; }
+.mm-pickbar span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mm-pickbar button { flex: none; min-height: 38px; padding: 0 14px; border: 0; border-radius: 14px; background: var(--card); color: var(--primary-text); font-weight: 700; }
+
+/* outline view (XMind's Outliner) */
+.mm-outline { flex: 1; overflow-y: auto; padding: 12px max(12px, env(safe-area-inset-left)) 24px; }
+.mm-outline[hidden] { display: none; }
+.ol { display: grid; gap: 2px; width: min(100%, 820px); margin: 0 auto; }
+.ol-row { display: flex; align-items: center; gap: 4px; min-height: 44px; padding: 0 4px 0 calc(var(--depth) * 26px); border-radius: 12px; }
+.ol-row.sel { background: color-mix(in srgb, var(--control) 10%, transparent); }
+.ol-row.d0 { min-height: 56px; }
+.ol-fold, .ol-check, .ol-link, .ol-more { display: grid; place-items: center; flex: none; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 10px; background: none; color: var(--dim); }
+.ol-fold svg, .ol-link svg, .ol-more svg { width: 18px; height: 18px; }
+.ol-fold.shut svg { transform: rotate(-90deg); }
+.ol-fold small { position: absolute; margin: 22px 0 0 22px; font-size: 10px; font-weight: 700; }
+.ol-fold { position: relative; }
+.ol-dot { flex: none; width: 32px; height: 32px; display: grid; place-items: center; }
+.ol-dot::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--faint); }
+.ol-check { width: 22px; height: 22px; margin: 5px; border: 2px solid var(--control); border-radius: 7px; color: #fff; }
+.ol-check.on { background: var(--control); }
+.ol-check svg { width: 14px; height: 14px; }
+.ol-link { color: var(--primary-text); }
+.ol-link.gone { color: var(--faint); }
+.ol-main { flex: 1; min-width: 0; display: grid; }
+.ol-text { width: 100%; min-height: 36px; padding: 4px 6px; border: 0; border-radius: 8px; background: none; color: var(--ink); font: inherit; font-size: 16.5px; outline: none; }
+.ol-text:focus { background: var(--card); box-shadow: 0 0 0 2px var(--control); }
+.ol-row.d0 .ol-text { font-size: 21px; font-weight: 700; }
+.ol-row.d1 .ol-text { font-weight: 600; }
+.ol-row.done .ol-text { color: var(--dim); text-decoration: line-through; }
+.ol-sub { padding: 0 6px 4px; color: var(--dim); font-size: 13px; font-weight: 600; }
+.ol-sub.late { color: var(--late); }
+.ol-more { opacity: .55; }
+.ol-row.sel .ol-more, .ol-more:hover { opacity: 1; }
+
+/* the branch menu opens where it was asked for */
+dialog.popover.at-point { position: fixed; margin: 0; transform-origin: top left; max-height: calc(100dvh - 24px); overflow-y: auto; }
+
+/* lists to tick: items to put in a map, branches to make into tasks */
+.pick-list { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; max-height: min(48dvh, 460px); overflow-y: auto; }
+.pick-list label { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 4px 8px 4px calc(8px + var(--depth, 0) * 22px); border-radius: 12px; cursor: pointer; }
+.pick-list label:active { background: var(--sunk); }
+.pick-list input { width: 20px; height: 20px; flex: none; accent-color: var(--control); }
+.pick-list .pick-text { display: grid; min-width: 0; flex: 1; }
+.pick-list .pick-text span { overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.pick-list small { color: var(--dim); font-size: 13px; font-weight: 600; }
+.pick-list small.when { color: var(--primary-text); }
+.pick-list .kind { flex: none; width: 22px; height: 22px; color: var(--dim); }
+.pick-list li.off label { opacity: .5; cursor: default; }
+.pick-list .empty-row { padding: 20px 8px; color: var(--dim); text-align: center; }
+.segments button[aria-checked="true"] { background: var(--card); color: var(--ink); font-weight: 700; box-shadow: 0 1px 4px rgb(0 0 0 / 10%); }
+.memo-preview { margin: 0; max-height: 30dvh; overflow: auto; padding: 12px 14px; border-radius: 14px; background: var(--sunk); font: inherit; font-size: 15px; line-height: 1.5; white-space: pre-wrap; }
+#mm-ai-apps > button { flex: 1 1 120px; }
 
 /* Notes on a tablet: nothing in the column gets squeezed; list rows read left to right. */
 #view-notes > * { flex-shrink: 0; }

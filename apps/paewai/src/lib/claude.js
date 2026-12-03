@@ -339,6 +339,72 @@ ${String(outline ?? '').trim()}
 ตอบเป็นโครงร่างรูปแบบเดิมในกล่องโค้ดเดียว ไม่ต้องอธิบาย ฉันจะคัดลอกไปวางในแอปให้เป็นมายด์แมป`;
 }
 
+/** What an AI can be asked to do with one branch of a map (the answer is always one outline). */
+export const BRANCH_JOBS = {
+  expand: { label: 'ขยายกิ่งนี้', hint: 'เติมกิ่งย่อยที่ยังขาด' },
+  steps: { label: 'แตกเป็นขั้นตอน', hint: 'ขั้นที่ลงมือทำได้ เปลี่ยนเป็นงานต่อได้' },
+  ideas: { label: 'ระดมไอเดียเพิ่ม', hint: 'ไอเดียใหม่ที่ต่างจากที่มี' },
+  regroup: { label: 'จัดกลุ่มใหม่ทั้งแมป', hint: 'รวมกิ่งที่เรื่องเดียวกันเป็นหมวด' },
+};
+
+/**
+ * A prompt for any chat AI (Claude, Gemini, ChatGPT: free plans work) about one branch of a map.
+ * It carries the map as an outline with the branch marked, the branches already there (so nothing
+ * is repeated), the job, and the exact shape of the answer, which the app reads back.
+ */
+export function branchPrompt(map, nodeId, job = 'expand', { today = '' } = {}) {
+  const root = rootOf(map);
+  const node = job === 'regroup' ? root : map.nodes.find((n) => n.id === nodeId) ?? root;
+  const isRoot = node.id === root.id;
+  const kids = childrenOf(map, node.id).map((n) => n.text);
+  // the whole map when it is small enough to read; else the way down to the branch and the branch itself
+  const small = map.nodes.length <= 150;
+  const onPath = new Set();
+  for (let n = node, i = 0; n && i <= map.nodes.length; n = map.nodes.find((x) => x.id === n.parent), i++) onPath.add(n.id);
+  const lines = [`# ${root.text}${isRoot && job !== 'regroup' ? '   ⟵ กิ่งนี้' : ''}`];
+  const walk = (id, depth, inside) => {
+    for (const c of childrenOf(map, id)) {
+      const under = inside || c.id === node.id;
+      if (!small && !onPath.has(c.id) && !under) continue;
+      lines.push(`${'  '.repeat(depth)}- ${c.text}${c.id === node.id && !isRoot ? '   ⟵ กิ่งนี้' : ''}`);
+      walk(c.id, depth + 1, under);
+    }
+  };
+  walk(root.id, 0, isRoot);
+  const name = `“${node.text}”`;
+  const tasks = {
+    expand: `ช่วยขยายกิ่ง ${name} ในมายด์แมปข้างบน: เติมกิ่งย่อยที่ยังขาด เช่น เหตุผล ตัวอย่าง ขั้นตอน ข้อควรระวัง สิ่งที่ต้องเตรียม`,
+    steps: `ช่วยแตก ${name} เป็นขั้นตอนที่ลงมือทำได้จริง 3–8 ขั้น เรียงตามลำดับที่ต้องทำ แต่ละขั้นขึ้นต้นด้วยคำกริยา (เช่น โทร จอง ซื้อ ส่ง เขียน เช็ก) ขั้นไหนต้องทำภายในวันไหน ให้ใส่วันที่ท้ายขั้นเป็น วว/ดด${today ? ` (วันนี้คือ ${today})` : ''} ถ้าไม่จำเป็นไม่ต้องใส่`,
+    ideas: `ช่วยระดมไอเดียเพิ่มใต้ ${name} 5–8 ไอเดียที่ต่างกันจริง ๆ และไม่ซ้ำกับที่มีอยู่แล้ว แต่ละไอเดียมีกิ่งย่อยสั้น ๆ บอกวิธีหรือเหตุผลได้ 1–2 กิ่ง`,
+    regroup: 'ช่วยจัดกลุ่มกิ่งทั้งหมดในมายด์แมปข้างบนใหม่ ให้เรื่องเดียวกันอยู่หมวดเดียวกัน 3–7 หมวด ตั้งชื่อหมวดสั้น ๆ แล้วย้ายกิ่งเดิมไปไว้ใต้หมวด',
+  };
+  const rules =
+    job === 'regroup'
+      ? [
+          '- คัดลอกข้อความของกิ่งเดิมมาทั้งคำ ห้ามแก้หรือย่อ (แอปใช้ข้อความนี้โยงกิ่งกลับไปที่งานและโน้ต)',
+          '- เก็บกิ่งเดิมไว้ครบทุกกิ่ง พร้อมกิ่งย่อยของมัน หัวข้อกลางใช้ข้อความเดิม',
+          '- ชื่อหมวดใหม่ไม่เกิน 5 คำ',
+        ]
+      : [
+          '- ตอบเป็นภาษาไทย แต่ละกิ่งเป็นคำสำคัญหรือวลีสั้น ๆ ไม่เกิน 8 คำ ไม่ต้องเป็นประโยคเต็ม',
+          '- ใต้กิ่งหนึ่งไม่เกิน 7 กิ่ง ลึกไม่เกิน 3 ชั้นนับจากกิ่งนี้',
+          kids.length ? `- กิ่งย่อยที่มีอยู่แล้ว ไม่ต้องเขียนซ้ำ: ${kids.slice(0, 30).join(' · ')}` : '',
+          '- ใส่เฉพาะของใหม่ ไม่ต้องคัดลอกกิ่งอื่นของมายด์แมปมา',
+        ].filter(Boolean);
+  const shape =
+    job === 'regroup'
+      ? 'ตอบเป็นมายด์แมปทั้งอันในรูปโครงร่างเดิม (# หัวข้อกลาง, - กิ่ง, เยื้อง 2 ช่องต่อชั้น) ในกล่องโค้ดเดียว'
+      : `ตอบเป็นโครงร่างในกล่องโค้ดเดียว บรรทัดแรกคือ # ตามด้วยข้อความของกิ่งนี้ แล้วตามด้วยกิ่งใหม่ เช่น\n\`\`\`\n# ${node.text}\n- กิ่งใหม่\n  - กิ่งย่อย\n\`\`\``;
+  return `<มายด์แมป>\n${lines.join('\n')}\n</มายด์แมป>\n\n${tasks[job] ?? tasks.expand}\n\n${rules.join('\n')}\n\n${shape}\nไม่ต้องอธิบายเพิ่ม ฉันจะคัดลอกไปวางในแอปให้เป็นมายด์แมป`;
+}
+
+/** Chat apps the copy-and-paste way opens (their free plans are enough). */
+export const CHAT_APPS = {
+  claude: { name: 'Claude', url: 'https://claude.ai/new' },
+  gemini: { name: 'Gemini', url: 'https://gemini.google.com/app' },
+  chatgpt: { name: 'ChatGPT', url: 'https://chatgpt.com/' },
+};
+
 // ---- reading what is pasted back -----------------------------------------------------------
 
 const KIND_WORDS = {

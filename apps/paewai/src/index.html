@@ -68,6 +68,10 @@
   <symbol id="i-redo" viewBox="0 0 24 24"><path d="M15.5 5L20 9.5 15.5 14M19.5 9.5h-9.300a5.200 5.200 0 0 0 0 10.400H14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-eraser" viewBox="0 0 24 24"><path d="M5 15.5l8.600-8.600a2 2 0 0 1 2.800 0l3 3a2 2 0 0 1 0 2.800L13.5 18.5H8z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M10 10.5l5 5M4 20.5h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
   <symbol id="i-marker" viewBox="0 0 24 24"><path d="M8 13l6.5-8 4.5 3.700-6.5 8z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M8 13l-2 5.5 6.5-1.800M4 21h9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-indent" viewBox="0 0 24 24"><path d="M4 5.5h16M10 12h10M4 18.5h16M4 9l3.5 3L4 15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-outdent" viewBox="0 0 24 24"><path d="M4 5.5h16M10 12h10M4 18.5h16M7.5 9L4 12l3.5 3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-select" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><rect x="13.5" y="13.5" width="7" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M15 7h5M17.5 4.5v5M4 17h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  <symbol id="i-combine" viewBox="0 0 24 24"><rect x="3" y="4" width="6" height="4" rx="1.6" fill="currentColor"/><rect x="3" y="16" width="6" height="4" rx="1.6" fill="currentColor"/><rect x="15" y="10" width="6" height="4" rx="1.6" fill="currentColor"/><path d="M9 6c3 0 3 6 6 6M9 18c3 0 3-6 6-6" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></symbol>
   <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7.5 11l4.5 4.5 4.5-4.5M5 19.5h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
 </svg>
 
@@ -178,6 +182,10 @@
       <button type="button" class="create map" data-create="map">
         <span class="create-icon"><svg aria-hidden="true"><use href="#i-map"/></svg></span>
         <span class="create-text"><strong>มายด์แมป</strong><small>เริ่มจากหัวข้อเดียว</small></span>
+      </button>
+      <button type="button" class="create combine" data-create="combine">
+        <span class="create-icon"><svg aria-hidden="true"><use href="#i-combine"/></svg></span>
+        <span class="create-text"><strong>รวมเป็นมายด์แมป</strong><small>เลือกงาน โน้ต ไอเดีย มาต่อกัน</small></span>
       </button>
     </div>
     <div class="segments" id="notes-seg" role="tablist" aria-label="แสดง">
@@ -331,6 +339,8 @@
       <button type="button" data-act="link" hidden><svg aria-hidden="true"><use href="#i-link"/></svg><span>เปิดลิงก์</span></button>
       <button type="button" data-act="calendar"><svg aria-hidden="true"><use href="#i-cal"/></svg><span>ลงปฏิทิน</span></button>
       <button type="button" data-act="focus"><svg aria-hidden="true"><use href="#i-timer"/></svg><span>โฟกัสเรื่องนี้ 25 นาที</span></button>
+      <button type="button" data-act="map"><svg aria-hidden="true"><use href="#i-map"/></svg><span>แตกเป็นมายด์แมป</span></button>
+      <button type="button" data-act="in-map" hidden><svg aria-hidden="true"><use href="#i-combine"/></svg><span>อยู่ในมายด์แมป</span></button>
       <button type="button" data-act="claude"><svg aria-hidden="true"><use href="#i-spark"/></svg><span>ให้ Claude ช่วยแตกเป็นขั้น ๆ</span></button>
       <button type="button" data-act="delete" class="danger"><svg aria-hidden="true"><use href="#i-trash"/></svg><span>ลบ</span></button>
     </div>
@@ -782,30 +792,138 @@
     <header class="full-bar">
       <button type="button" class="icon-btn" data-close aria-label="ปิด"><svg aria-hidden="true"><use href="#i-left"/></svg></button>
       <h2 id="map-title" class="bar-h2"></h2>
+      <button type="button" class="icon-btn" data-mm="undo" aria-label="เลิกทำ" title="เลิกทำ (Ctrl+Z)" disabled><svg aria-hidden="true"><use href="#i-undo"/></svg></button>
+      <button type="button" class="icon-btn" data-mm="redo" aria-label="ทำซ้ำ" title="ทำซ้ำ (Ctrl+Y)" disabled><svg aria-hidden="true"><use href="#i-redo"/></svg></button>
       <button type="button" class="icon-btn" data-mm="more" aria-label="เพิ่มเติม"><svg aria-hidden="true"><use href="#i-more"/></svg></button>
     </header>
     <div class="mm-host" id="mm-host"></div>
+    <div class="mm-outline" id="mm-outline" hidden></div>
+    <div class="mm-pickbar" id="mm-pickbar" hidden>
+      <span id="mm-pickcount">แตะหัวข้อที่จะเลือก</span>
+      <button type="button" data-mm="node-menu">ทำกับที่เลือก</button>
+      <button type="button" data-mm="multi">เสร็จ</button>
+    </div>
     <div class="mm-tools" role="toolbar" aria-label="เครื่องมือมายด์แมป">
       <button type="button" data-mm="child" title="เพิ่มหัวข้อย่อย (Tab)"><svg aria-hidden="true"><use href="#i-sub"/></svg><span>ย่อย</span></button>
       <button type="button" data-mm="sibling" title="เพิ่มหัวข้อข้างกัน (Enter)"><svg aria-hidden="true"><use href="#i-plus"/></svg><span>ข้างกัน</span></button>
-      <button type="button" data-mm="edit" title="แก้ข้อความ (F2)"><svg aria-hidden="true"><use href="#i-edit"/></svg><span>แก้</span></button>
-      <button type="button" data-mm="fold" title="พับ/กาง"><svg aria-hidden="true"><use href="#i-fold"/></svg><span>พับ</span></button>
+      <button type="button" data-mm="edit" data-show="map" title="แก้ข้อความ (F2)"><svg aria-hidden="true"><use href="#i-edit"/></svg><span>แก้</span></button>
+      <button type="button" data-mm="indent" data-show="outline" title="ย่อหน้าเข้า (Tab)"><svg aria-hidden="true"><use href="#i-indent"/></svg><span>เข้า</span></button>
+      <button type="button" data-mm="outdent" data-show="outline" title="ย่อหน้าออก (Shift+Tab)"><svg aria-hidden="true"><use href="#i-outdent"/></svg><span>ออก</span></button>
+      <button type="button" data-mm="fold" data-show="map" title="พับ/กาง"><svg aria-hidden="true"><use href="#i-fold"/></svg><span>พับ</span></button>
+      <button type="button" data-mm="open" hidden><svg aria-hidden="true"><use href="#i-arrow"/></svg><span>เปิดงาน</span></button>
+      <button type="button" data-mm="node-menu" title="ทำเป็นงานหรือโน้ต คัดลอก ย้าย (กดค้างหรือคลิกขวาที่หัวข้อก็ได้)"><svg aria-hidden="true"><use href="#i-more"/></svg><span>กิ่งนี้</span></button>
       <button type="button" data-mm="delete" class="danger" title="ลบ (Delete)"><svg aria-hidden="true"><use href="#i-trash"/></svg><span>ลบ</span></button>
       <span class="mm-sep" aria-hidden="true"></span>
-      <button type="button" data-mm="fit" title="ดูทั้งหมด (0)"><svg aria-hidden="true"><use href="#i-fit"/></svg><span>พอดี</span></button>
+      <button type="button" data-mm="multi" data-show="map" title="เลือกหลายหัวข้อ (Ctrl+คลิก)" aria-pressed="false"><svg aria-hidden="true"><use href="#i-select"/></svg><span>เลือก</span></button>
+      <button type="button" data-mm="view" title="สลับแผนที่ / โครงร่าง"><svg aria-hidden="true"><use href="#i-list"/></svg><span>โครงร่าง</span></button>
+      <button type="button" data-mm="fit" data-show="map" title="ดูทั้งหมด (0)"><svg aria-hidden="true"><use href="#i-fit"/></svg><span>พอดี</span></button>
     </div>
   </div>
 </dialog>
-
 <dialog id="mm-menu" class="popover" aria-label="เมนูมายด์แมป">
   <div class="menu-list">
+    <button type="button" data-mmm="add">เพิ่มงานหรือโน้ตเข้าแมปนี้…</button>
+    <button type="button" data-mmm="ai">ให้ AI ช่วย (Claude · Gemini · ChatGPT)…</button>
+    <button type="button" data-mmm="open-all">กางทุกกิ่ง (*)</button>
+    <button type="button" data-mmm="fold-all">พับทุกกิ่ง (/)</button>
     <button type="button" data-mmm="png">บันทึกเป็นรูปภาพ</button>
     <button type="button" data-mmm="copy">คัดลอกเป็นโครงร่าง</button>
     <button type="button" data-mmm="layout">จัดกิ่งไปทางขวาทั้งหมด</button>
-    <button type="button" data-mmm="paste">วางโครงร่าง (จาก Claude หรือโน้ต)</button>
-    <button type="button" data-mmm="claude">ให้ Claude ขยายความ</button>
+    <button type="button" data-mmm="paste">วางโครงร่าง (แทนทั้งแมป)</button>
     <button type="button" data-mmm="delete" class="danger-text">ลบมายด์แมปนี้</button>
   </div>
+  <p class="menu-foot">คีย์ลัดแบบ XMind: Tab ย่อย · Enter ข้างกัน · Ctrl+Enter หัวข้อแม่ · Ctrl+Z เลิกทำ</p>
+</dialog>
+<dialog id="mm-node-menu" class="popover at-point" aria-label="เมนูหัวข้อ">
+  <div class="menu-list">
+    <button type="button" data-mmn="open">เปิดงาน</button>
+    <button type="button" data-mmn="task">ทำเป็นงาน</button>
+    <button type="button" data-mmn="tasks">ทั้งกิ่งเป็นงาน…</button>
+    <button type="button" data-mmn="memo">ทำเป็นโน้ต</button>
+    <button type="button" data-mmn="memo-all">ทั้งกิ่งเป็นโน้ตเดียว…</button>
+    <button type="button" data-mmn="unlink">เลิกเชื่อมกับงาน (งานยังอยู่)</button>
+    <button type="button" data-mmn="ai">ให้ AI ช่วยกิ่งนี้…</button>
+    <button type="button" data-mmn="parent">ครอบด้วยหัวข้อแม่ (Ctrl+Enter)</button>
+    <button type="button" data-mmn="copy">คัดลอก (Ctrl+C)</button>
+    <button type="button" data-mmn="cut">ตัด (Ctrl+X)</button>
+    <button type="button" data-mmn="paste">วางเป็นหัวข้อย่อย (Ctrl+V)</button>
+    <button type="button" data-mmn="dup">ทำสำเนา (Ctrl+D)</button>
+    <button type="button" data-mmn="multi">เลือกหลายหัวข้อ</button>
+    <button type="button" data-mmn="delete" class="danger-text">ลบ</button>
+  </div>
+</dialog>
+<dialog id="mm-convert" aria-labelledby="mm-convert-title">
+  <form class="sheet" id="mm-convert-form" method="dialog">
+    <div class="sheet-head">
+      <h2 id="mm-convert-title">ทำเป็นงาน</h2>
+      <button type="button" class="icon-btn small" data-close aria-label="ปิด"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+    </div>
+    <p class="dim small">ติ๊กหัวข้อที่จะเป็นงาน (ปลายกิ่งติ๊กไว้ให้แล้ว) คำบอกวันเวลาจะกลายเป็นวันของงาน กิ่งยังอยู่ในแมปและติ๊กเสร็จได้จากแมป</p>
+    <ul class="pick-list" id="mm-convert-list"></ul>
+    <div class="dialog-actions">
+      <button type="button" data-close>ยกเลิก</button>
+      <button type="submit" id="mm-convert-ok">ทำเป็นงาน</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="mm-memo" aria-labelledby="mm-memo-title">
+  <form class="sheet" id="mm-memo-form" method="dialog">
+    <div class="sheet-head">
+      <h2 id="mm-memo-title">ทั้งกิ่งเป็นโน้ตเดียว</h2>
+      <button type="button" class="icon-btn small" data-close aria-label="ปิด"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+    </div>
+    <div class="segments" role="radiogroup" aria-label="แบบโน้ต">
+      <button type="button" role="radio" data-memo-kind="list" aria-checked="true">รายการติ๊ก</button>
+      <button type="button" role="radio" data-memo-kind="text" aria-checked="false">ข้อความหัวข้อย่อย</button>
+    </div>
+    <pre class="memo-preview" id="mm-memo-preview"></pre>
+    <p class="dim small">ชื่อกิ่งเป็นชื่อโน้ต กิ่งย่อยยังอยู่ในแมปเหมือนเดิม</p>
+    <div class="dialog-actions">
+      <button type="button" data-close>ยกเลิก</button>
+      <button type="submit">ทำโน้ต</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="pick-dialog" aria-labelledby="pick-title">
+  <form class="sheet" id="pick-form" method="dialog">
+    <div class="sheet-head">
+      <h2 id="pick-title">รวมเป็นมายด์แมป</h2>
+      <button type="button" class="icon-btn small" data-close aria-label="ปิด"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+    </div>
+    <label class="field" id="pick-name"><span>ชื่อมายด์แมป</span><input name="title" type="text" maxlength="300" placeholder="เช่น งานวันเกิดแม่" autocomplete="off" enterkeyhint="done"></label>
+    <p class="dim small" id="pick-into" hidden></p>
+    <div class="chips" role="radiogroup" aria-label="แสดง">
+      <button type="button" class="chip on" role="radio" aria-checked="true" data-pick-kind="all">ทั้งหมด</button>
+      <button type="button" class="chip" role="radio" aria-checked="false" data-pick-kind="task">งาน</button>
+      <button type="button" class="chip" role="radio" aria-checked="false" data-pick-kind="memo">โน้ตและไอเดีย</button>
+    </div>
+    <input name="q" type="search" placeholder="ค้นหา" aria-label="ค้นหางานหรือโน้ต" autocomplete="off">
+    <ul class="pick-list" id="pick-list"></ul>
+    <div class="dialog-actions">
+      <button type="button" data-close>ยกเลิก</button>
+      <button type="submit" id="pick-ok" disabled>รวมเป็นมายด์แมป</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="mm-ai" aria-labelledby="mm-ai-title">
+  <form class="sheet" id="mm-ai-form" method="dialog">
+    <div class="sheet-head">
+      <h2 id="mm-ai-title">ให้ AI ช่วย</h2>
+      <button type="button" class="icon-btn small" data-close aria-label="ปิด"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+    </div>
+    <p class="dim small" id="mm-ai-target"></p>
+    <div class="chips" id="mm-ai-jobs" role="radiogroup" aria-label="ให้ช่วยอะไร"></div>
+    <p class="dim small" id="mm-ai-hint"></p>
+    <h3>1. คัดลอกคำสั่งไปถาม AI ตัวไหนก็ได้ (แบบฟรีใช้ได้)</h3>
+    <div class="sheet-buttons" id="mm-ai-apps"></div>
+    <h3>2. คัดลอกคำตอบทั้งหมดมาวางที่นี่</h3>
+    <textarea name="answer" rows="6" placeholder="วางคำตอบของ AI (แอปหยิบโครงร่างออกมาเอง)"></textarea>
+    <div class="sheet-buttons">
+      <button type="submit" class="primary"><svg aria-hidden="true"><use href="#i-check"/></svg><span>ใส่ในมายด์แมป</span></button>
+      <button type="button" class="secondary" data-ai="direct" hidden><svg aria-hidden="true"><use href="#i-spark"/></svg><span>ให้ AI ทำเลย</span></button>
+    </div>
+    <p class="dim small">ไม่มีอะไรถูกส่งออกไปจนกว่าจะกดปุ่ม · เพิ่มเฉพาะกิ่งใหม่ใต้กิ่งที่เลือก กิ่งเดิมอยู่ครบ · เลิกทำได้</p>
+  </form>
 </dialog>
 
 <dialog id="rv-menu" class="popover" aria-label="เมนูบันทึกเสียง">
