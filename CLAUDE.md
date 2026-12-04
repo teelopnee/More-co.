@@ -43,6 +43,8 @@ computer and writes in Thai; reply in Thai.
     Motion lives in `src/motion.js` (springs, FLIP over `[data-flip]` keys, Web Animations only, visual only:
     state and DOM are final at once; honours reduced motion); the map glides in `src/mapview.js`. Ticks hold
     in place for `HOLD_MS` and can be taken back (`src/lib/ticks.js`; a repeating task is restored exactly).
+    Pull to refresh (`src/pullrefresh.js`, rules in `src/lib/pull.js`) and ⋮ → รีเฟรช run `refreshNow()` in app.js:
+    reload state, `runSync({ manual: true })`, and on the web only `registration.update()` then reload into the new version.
     The font is Sarabun, shipped in `src/fonts/` (OFL).
   - `apps/paewai-notch/`: the same แปะไว้ as an Android app (Java, Gradle in `android/`) with a pill
     over the camera notch (accessibility overlay) and a drop-down panel; it bundles `../paewai/src`

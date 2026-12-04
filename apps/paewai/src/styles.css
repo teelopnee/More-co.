@@ -1627,3 +1627,14 @@ dialog.draw-sheet { background: var(--bg); }
 .rv-hit b { flex: none; color: var(--primary-text); font-family: var(--font-num); font-weight: 700; }
 .rv-hit mark { padding: 0 2px; border-radius: 4px; background: var(--note); color: #111; }
 .rv-hit span { min-width: 0; overflow-wrap: anywhere; }
+
+/* ---------- pull to refresh (pullrefresh.js) ---------- */
+
+/* Our own pull replaces the browser's pull-to-reload (Chrome Android, Samsung Internet) and iOS's bounce at the top. */
+html, body { overscroll-behavior-y: contain; }
+.ptr { position: fixed; z-index: 6; width: 28px; height: 28px; color: var(--dim); pointer-events: none; will-change: transform, opacity; }
+.ptr svg { display: block; width: 28px; height: 28px; }
+.ptr line { stroke: currentColor; stroke-width: 2.6; stroke-linecap: round; }
+.ptr.spin svg { animation: ptr-spin .9s steps(12) infinite; }
+@keyframes ptr-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .ptr.spin svg { animation-duration: 1.8s; } }

@@ -20,6 +20,7 @@ import { MapView } from './mapview.js';
 import { OutlineView } from './outlineview.js';
 import * as K from './lib/ticks.js';
 import * as Mo from './motion.js';
+import { installPull } from './pullrefresh.js';
 
 Mo.install();
 
@@ -2820,6 +2821,11 @@ document.addEventListener('click', async (e) => {
     openClaude();
     return;
   }
+  if (item === 'refresh') {
+    menu.close();
+    refreshFromMenu();
+    return;
+  }
   if (item === 'record') {
     menu.close();
     startRecording();
@@ -3528,6 +3534,158 @@ document.addEventListener('visibilitychange', () => {
   // Leaving the app: send what is waiting now rather than in a few seconds.
   if (document.visibilityState === 'hidden' && syncPending) runSync();
 });
+
+// ---------------------------------------------------------------------------
+// Refresh now: pull down at the top of งาน / โน้ต / เงิน (pullrefresh.js) or ⋮ → รีเฟรช.
+// Reads what other windows saved, pulls from GitHub at once, and on the web looks for a new
+// version of the app and switches to it straight away. (The Android app carries its own copy of
+// these files, so there it only syncs.)
+
+const UPDATED_KEY = 'paewai:updated'; // sessionStorage: the reload that brought a new version
+let refreshJob = null;
+let reloadingForUpdate = false;
+let newVersionReady = false; // a new service worker took over this page since it loaded
+
+/** Where a touch may pull from, or null (dialogs, the map, inputs, other pages). */
+function pullTarget(el) {
+  if (!['tasks', 'notes', 'money'].includes(view) || document.querySelector('dialog[open]') || swipe?.on) return null;
+  if (!el?.closest?.('main, #hero') || el.closest('input:focus, textarea, select, [contenteditable="true"], canvas, .mm, .no-pull')) return null;
+  return pullContext(el);
+}
+
+function pullContext(el = null) {
+  if (matchMedia('(min-width: 840px) and (min-height: 560px)').matches && !document.documentElement.classList.contains('panel')) {
+    // the expanded tablet: each column (งาน) or the page (โน้ต, เงิน) scrolls on its own
+    const viewEl = $(`#view-${view}`);
+    const scroller = view === 'tasks' ? el?.closest('.col') ?? $('#col-today') : viewEl;
+    if (!scroller || !viewEl?.contains(scroller)) return null;
+    return { scroller, moving: [scroller], top: Math.max(scroller.getBoundingClientRect().top, viewEl.getBoundingClientRect().top) };
+  }
+  const bar = $('#appbar .bar');
+  const top = bar && getComputedStyle(bar).position === 'fixed' ? bar.getBoundingClientRect().bottom : Math.max(0, $('main').getBoundingClientRect().top);
+  return { scroller: document.scrollingElement, moving: [$('#hero'), $('main')], top };
+}
+
+const puller = installPull({ target: pullTarget, refresh: () => refreshNow(), buzz });
+
+/** ⋮ → รีเฟรช / ดึงข้อมูลตอนนี้: the same, with the spinner at the top of the page. */
+function refreshFromMenu() {
+  const ctx = ['tasks', 'notes', 'money'].includes(view) ? pullContext() : null;
+  const job = refreshNow();
+  if (ctx) puller.spin(ctx, job);
+  else toast('กำลังดึงข้อมูล…');
+  return job;
+}
+
+function refreshNow() {
+  refreshJob ??= doRefresh().finally(() => (refreshJob = null));
+  return refreshJob;
+}
+
+async function doRefresh() {
+  const started = Date.now();
+  if (document.activeElement === note) {
+    // today's note waits 300 ms to be saved after each key: keep what was just typed
+    clearTimeout(noteTimer);
+    save();
+  }
+  // what the notch panel or another tab saved meanwhile
+  state = load();
+  render();
+  syncNote();
+  checkDue();
+  const offline = navigator.onLine === false;
+  let synced = false;
+  let error = '';
+  const updating = !android && !offline ? findUpdate() : Promise.resolve('none');
+  if (syncCfg && !offline) {
+    await runSync({ manual: true });
+    if (syncing) await syncing; // one was already running: this asked for another right after
+    if (syncCfg?.error && syncCfg.errorAt >= started) error = syncCfg.error;
+    else if (syncCfg?.lastSync >= started) synced = true;
+  }
+  const update = await updating;
+  // a spinner that flashes for a moment reads as "nothing happened"
+  await new Promise((r) => setTimeout(r, Math.max(0, 700 - (Date.now() - started))));
+  const at = timeOf(new Date());
+  if (update === 'ready') return reloadForUpdate(synced ? at : '');
+  if (offline) toast('ออฟไลน์อยู่ แสดงข้อมูลในเครื่องไปก่อน ต่อเน็ตแล้วจะซิงก์ให้เอง');
+  else if (error) toast(`ซิงก์ไม่สำเร็จ: ${error}`, { label: 'ดู', run: () => openSync() });
+  else if (synced) toast(`ซิงก์แล้ว ${at} น. · ข้อมูลล่าสุดจากทุกเครื่อง${update === 'coming' ? ' · กำลังโหลดเวอร์ชันใหม่' : ''}`);
+  else if (update === 'coming') toast('กำลังโหลดเวอร์ชันใหม่ เสร็จแล้วจะถามก่อนเปลี่ยน');
+  else if (!syncCfg) toast(`อัปเดตหน้าจอแล้ว ${at} น. · ยังไม่ได้ตั้งซิงก์ข้ามเครื่อง`, { label: 'ตั้งซิงก์', run: () => openSync() });
+  else toast(`อัปเดตหน้าจอแล้ว ${at} น.`);
+  return undefined;
+}
+
+const withTimeout = (promise, ms) => Promise.race([promise, new Promise((r) => setTimeout(() => r('timeout'), ms))]);
+
+/**
+ * Asks the server for a newer sw.js. 'ready': a new version is in charge and a reload shows it;
+ * 'coming': one is still downloading; 'none': this is the newest (or there is no service worker).
+ */
+async function findUpdate() {
+  const sw = navigator.serviceWorker;
+  if (!sw?.controller) return 'none'; // not installed yet: this page came straight from the network
+  try {
+    const reg = await sw.getRegistration();
+    if (!reg) return 'none';
+    const before = sw.controller;
+    if ((await withTimeout(reg.update().then(() => 'ok'), 10_000)) === 'timeout') return newVersionReady ? 'ready' : 'none';
+    // the browser may have found it already (it checks when the app opens): then it is activating
+    const next = reg.installing ?? reg.waiting ?? (reg.active && reg.active !== sw.controller ? reg.active : null);
+    if (!next) return newVersionReady || sw.controller !== before ? 'ready' : 'none';
+    // sw.js takes over as soon as its files are cached (skipWaiting + clients.claim)
+    const took = await withTimeout(
+      new Promise((resolve) => {
+        if (sw.controller !== before) return resolve('ok');
+        sw.addEventListener('controllerchange', () => resolve('ok'), { once: true });
+        next.addEventListener('statechange', () => next.state === 'redundant' && resolve('failed'));
+      }),
+      15_000,
+    );
+    return took === 'ok' ? 'ready' : took === 'failed' ? 'none' : 'coming';
+  } catch {
+    return 'none';
+  }
+}
+
+/** Saves everything and reloads into the new version, which says so (see showUpdated). */
+function reloadForUpdate(syncedAt = '') {
+  reloadingForUpdate = true;
+  saveDraft();
+  clearTimeout(noteTimer);
+  save({ sync: false });
+  try {
+    sessionStorage.setItem(UPDATED_KEY, JSON.stringify({ syncedAt, from: VERSION }));
+  } catch {
+    // no session storage: it just does not say so after the reload
+  }
+  toast('กำลังเปิดเวอร์ชันใหม่…');
+  setTimeout(() => location.reload(), 250);
+}
+
+function showUpdated() {
+  let info = null;
+  try {
+    info = JSON.parse(sessionStorage.getItem(UPDATED_KEY) ?? 'null');
+    sessionStorage.removeItem(UPDATED_KEY);
+  } catch {
+    return;
+  }
+  if (!info) return;
+  const same = info.from === VERSION && VERSION !== 'dev';
+  toast(same ? 'โหลดใหม่แล้ว' : `อัปเดตเป็นเวอร์ชันใหม่แล้ว${info.syncedAt ? ` · ซิงก์แล้ว ${info.syncedAt} น.` : ''}`);
+}
+
+// A new version took over by itself (the browser checked when the app opened): offer it at once.
+if (!android && navigator.serviceWorker?.controller) {
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    newVersionReady = true;
+    if (reloadingForUpdate || refreshJob) return;
+    toast('มีแปะไว้เวอร์ชันใหม่', { label: 'เปิดเลย', run: () => reloadForUpdate() });
+  });
+}
 
 // ---------------------------------------------------------------------------
 // Ask Claude (lib/claude.js). The usual way needs no key: the app writes the whole prompt, the person
@@ -6458,6 +6616,7 @@ renderSyncStatus();
 scheduleSync(800);
 recoverRecordings();
 syncNativeRecordings();
+showUpdated();
 setTimeout(tidyNotes, 8000);
 
 if (!android && 'serviceWorker' in navigator && location.protocol.startsWith('http')) {
