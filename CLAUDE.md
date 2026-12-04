@@ -40,6 +40,9 @@ computer and writes in Thai; reply in Thai.
     through the node id, `t~<taskId>~xxxx` / `m~<memoId>~xxxx` (`src/lib/maplinks.js`), because older devices
     (the APK in particular) rebuild each item from the fields they know and drop the rest; from this version
     `src/lib/fields.js` keeps unknown fields, but new fields are only safe once every device has updated.
+    Motion lives in `src/motion.js` (springs, FLIP over `[data-flip]` keys, Web Animations only, visual only:
+    state and DOM are final at once; honours reduced motion); the map glides in `src/mapview.js`. Ticks hold
+    in place for `HOLD_MS` and can be taken back (`src/lib/ticks.js`; a repeating task is restored exactly).
     The font is Sarabun, shipped in `src/fonts/` (OFL).
   - `apps/paewai-notch/`: the same แปะไว้ as an Android app (Java, Gradle in `android/`) with a pill
     over the camera notch (accessibility overlay) and a drop-down panel; it bundles `../paewai/src`

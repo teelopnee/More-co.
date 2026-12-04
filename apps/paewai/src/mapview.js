@@ -10,11 +10,18 @@
 // Ctrl- or Shift-click, or the เลือก mode on a touch screen, picks several topics at once.
 
 import * as M from './lib/mindmap.js';
+import { calm, settleMs, spring } from './motion.js';
 
 const NS = 'http://www.w3.org/2000/svg';
 const FONT = (st) => `${st.weight} ${st.size}px Sarabun, system-ui, sans-serif`;
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const HOLD_MS = 450;
+// Motion (Apple-like springs): the layout glides after an edit, new topics grow out of their parent,
+// folded ones go back into it, and พอดี zooms smoothly. Only drawn positions move; this.layout is
+// final at once, so taps, keys and undo never wait for an animation.
+const GLIDE = [0.42, 0.86]; // response, damping
+const GLIDE_S = settleMs(...GLIDE) / 1000;
+const lerp = (a, b, e) => a + (b - a) * e;
 
 let measureCtx = null;
 export function measure(text, st) {
@@ -58,6 +65,9 @@ export class MapView {
     this.svg.append(this.world);
     host.append(this.svg);
     this.pointers = new Map();
+    this.shown = new Map(); // id → where a topic is drawn while the layout glides
+    this.glide = 0;
+    this.viewGlide = 0;
     this.bind();
     this.ro = new ResizeObserver(() => this.applyTransform());
     this.ro.observe(host);
@@ -84,6 +94,8 @@ export class MapView {
 
   render() {
     if (!this.map) return;
+    const prev = this.layout;
+    const prevMarks = this.marks;
     const marks = new Map();
     const decor = this.decor
       ? (node) => {
@@ -99,7 +111,7 @@ export class MapView {
     for (const e of L.edges) {
       const a = L.byId.get(e.from);
       const b = L.byId.get(e.to);
-      parts.push(`<path class="mm-edge" d="${M.edgePath(a, b)}" stroke="${b.color}" stroke-width="${b.depth === 1 ? 3 : b.depth === 2 ? 2.2 : 1.6}"/>`);
+      parts.push(`<path class="mm-edge" data-from="${esc(a.id)}" data-to="${esc(b.id)}" d="${M.edgePath(a, b)}" stroke="${b.color}" stroke-width="${b.depth === 1 ? 3 : b.depth === 2 ? 2.2 : 1.6}"/>`);
     }
     for (const n of L.nodes) {
       const d = marks.get(n.id);
@@ -107,7 +119,8 @@ export class MapView {
       const x = n.x - n.w / 2;
       const y = n.y - n.h / 2;
       const on = n.id === this.selected || this.picked.has(n.id);
-      const cls = `mm-node d${Math.min(n.depth, 2)}${on ? ' sel' : ''}${d?.mark === 'done' ? ' done' : ''}${d?.mark === 'missing' ? ' gone' : ''}`;
+      const ticked = d?.mark === 'done' && prevMarks?.get(n.id)?.mark === 'task';
+      const cls = `mm-node d${Math.min(n.depth, 2)}${on ? ' sel' : ''}${d?.mark === 'done' ? ' done' : ''}${d?.mark === 'missing' ? ' gone' : ''}${ticked ? ' ticked' : ''}`;
       const style = n.color ? ` style="--c:${n.color}"` : '';
       const lines = n.lines
         .map((l, i) => `<tspan x="${tx.toFixed(1)}" y="${(st.padY + st.line * i + st.line * 0.72).toFixed(1)}">${esc(l)}</tspan>`)
@@ -124,9 +137,131 @@ export class MapView {
         `<g class="${cls}" data-id="${esc(n.id)}" transform="translate(${x.toFixed(1)} ${y.toFixed(1)})"${style}><rect class="mm-box" width="${n.w}" height="${n.h}" rx="${n.depth === 0 ? (n.h / 2 > 30 ? 22 : n.h / 2) : n.depth === 1 ? 14 : 9}"/>${under}${icon}<text class="mm-text" text-anchor="${anchor}" font-size="${st.size}" font-weight="${st.weight}">${lines}</text>${sub}${fold}</g>`,
       );
     }
+    // topics that went away (deleted, folded) leave from where they are drawn
+    const leaving = [];
+    if (prev && !calm()) {
+      for (const g of this.world.querySelectorAll(':scope > .mm-node, :scope > .mm-edge')) {
+        const id = g.dataset.id ?? g.dataset.to;
+        if (id && !L.byId.has(id) && prev.byId.has(id)) leaving.push(g);
+      }
+    }
     this.world.innerHTML = parts.join('');
+    for (const g of leaving) {
+      g.classList.add('mm-leaving');
+      g.classList.remove('sel');
+    }
+    this.world.prepend(...leaving);
     this.svg.setAttribute('aria-label', `มายด์แมป ${M.titleOf(this.map)}`);
     this.applyTransform();
+    if (prev && !calm()) this.glideFrom(prev);
+    else this.shown.clear();
+  }
+
+  /**
+   * Draws the topics where they were (prev layout, or mid-glide) and springs them to the new layout;
+   * the lines follow. New topics grow out of their parent, leaving ones shrink into their nearest
+   * remaining ancestor.
+   */
+  glideFrom(prev) {
+    cancelAnimationFrame(this.glide);
+    const L = this.layout;
+    const items = [];
+    const byId = new Map();
+    let moves = false;
+    const at = (id, layout) => this.shown.get(id) ?? (layout.byId.has(id) ? { x: layout.byId.get(id).x, y: layout.byId.get(id).y, s: 1, o: 1 } : null);
+    for (const g of this.world.querySelectorAll(':scope > .mm-node')) {
+      const id = g.dataset.id;
+      const leaving = g.classList.contains('mm-leaving');
+      const n = leaving ? prev.byId.get(id) : L.byId.get(id);
+      if (!n) continue;
+      let from;
+      let to = { x: n.x, y: n.y, s: 1, o: 1 };
+      if (leaving) {
+        from = at(id, prev);
+        let up = n.parent;
+        while (up != null && !L.byId.has(up)) up = prev.byId.get(up)?.parent;
+        const home = up != null ? L.byId.get(up) : null;
+        to = home ? { x: home.x, y: home.y, s: 0.3, o: 0 } : { ...from, s: 0.8, o: 0 };
+      } else {
+        from = at(id, prev);
+        if (!from) {
+          const up = n.parent != null ? (at(n.parent, prev) ?? at(n.parent, L)) : null;
+          from = up ? { x: up.x, y: up.y, s: 0.3, o: 0 } : { x: n.x, y: n.y, s: 0.9, o: 0 };
+        }
+      }
+      if (Math.abs(from.x - to.x) + Math.abs(from.y - to.y) > 0.5 || from.s !== to.s || from.o !== to.o) moves = true;
+      const it = { g, n, from, to, cur: { ...from } };
+      items.push(it);
+      if (!leaving || !byId.has(id)) byId.set(id, it);
+    }
+    const leavingIds = new Set(items.filter((it) => it.g.classList.contains('mm-leaving')).map((it) => it.n.id));
+    if (!moves) {
+      for (const it of items) if (leavingIds.has(it.n.id)) it.g.remove();
+      this.world.querySelectorAll('.mm-leaving').forEach((e) => e.remove());
+      this.shown.clear();
+      return;
+    }
+    const edges = [...this.world.querySelectorAll('.mm-edge')].map((el) => ({ el, a: byId.get(el.dataset.from), b: byId.get(el.dataset.to) })).filter((e) => e.a && e.b);
+    const drawn = (it) => ({ ...it.n, x: it.cur.x, y: it.cur.y, w: it.n.w * it.cur.s, h: it.n.h * it.cur.s });
+    const paint = (e) => {
+      for (const it of items) {
+        const c = it.cur;
+        c.x = lerp(it.from.x, it.to.x, e);
+        c.y = lerp(it.from.y, it.to.y, e);
+        c.s = lerp(it.from.s, it.to.s, e);
+        c.o = Math.min(1, Math.max(0, lerp(it.from.o, it.to.o, Math.min(1, e * 1.4))));
+        it.g.setAttribute('transform', `translate(${(c.x - (it.n.w * c.s) / 2).toFixed(1)} ${(c.y - (it.n.h * c.s) / 2).toFixed(1)})${c.s !== 1 ? ` scale(${c.s.toFixed(3)})` : ''}`);
+        it.g.style.opacity = c.o < 1 ? c.o.toFixed(3) : '';
+        if (!it.g.classList.contains('mm-leaving')) this.shown.set(it.n.id, { x: c.x, y: c.y, s: c.s, o: c.o });
+      }
+      for (const ed of edges) {
+        ed.el.setAttribute('d', M.edgePath(drawn(ed.a), drawn(ed.b)));
+        ed.el.style.opacity = ed.b.cur.o < 1 ? (ed.b.cur.o * 0.85).toFixed(3) : '';
+      }
+    };
+    const start = performance.now();
+    paint(0); // before the first frame shows: no jump
+    const step = (now) => {
+      const t = (now - start) / 1000;
+      if (t >= GLIDE_S) {
+        paint(1);
+        this.world.querySelectorAll('.mm-leaving').forEach((e) => e.remove());
+        this.shown.clear();
+        this.glide = 0;
+        return;
+      }
+      paint(spring(t, ...GLIDE));
+      this.glide = requestAnimationFrame(step);
+    };
+    this.glide = requestAnimationFrame(step);
+  }
+
+  /** Springs the view (zoom and position) to k, tx, ty. */
+  glideView(k, tx, ty) {
+    this.stopView();
+    if (calm()) {
+      Object.assign(this, { k, tx, ty });
+      this.applyTransform();
+      return;
+    }
+    const from = { k: this.k, tx: this.tx, ty: this.ty };
+    const start = performance.now();
+    const step = (now) => {
+      const t = (now - start) / 1000;
+      const e = t >= GLIDE_S ? 1 : spring(t, ...GLIDE);
+      this.k = from.k * Math.pow(k / from.k, e);
+      this.tx = lerp(from.tx, tx, e);
+      this.ty = lerp(from.ty, ty, e);
+      this.applyTransform();
+      this.viewGlide = t >= GLIDE_S ? 0 : requestAnimationFrame(step);
+    };
+    this.viewGlide = requestAnimationFrame(step);
+  }
+
+  /** A pan, a pinch or a wheel takes over from a view glide where it is. */
+  stopView() {
+    cancelAnimationFrame(this.viewGlide);
+    this.viewGlide = 0;
   }
 
   applyTransform() {
@@ -137,25 +272,26 @@ export class MapView {
    * Whole map in view, centred. With `readable`, a map too big for the screen (a phone) opens at
    * a size you can read instead, centred on the main topic; the พอดี button shows all of it.
    */
-  fit(pad = 32, { readable = false } = {}) {
+  fit(pad = 32, { readable = false, smooth = false } = {}) {
     if (!this.layout) return;
     const { minX, maxX, minY, maxY } = this.layout.bounds;
     const r = this.host.getBoundingClientRect();
     if (!r.width || !r.height) return;
     const k = Math.min((r.width - pad * 2) / (maxX - minX || 1), (r.height - pad * 2) / (maxY - minY || 1), 1.4);
-    if (readable && k < 0.62) {
-      this.k = 0.8;
-      this.tx = r.width / 2;
-      this.ty = r.height / 2;
-    } else {
-      this.k = Math.max(0.15, k);
-      this.tx = r.width / 2 - ((minX + maxX) / 2) * this.k;
-      this.ty = r.height / 2 - ((minY + maxY) / 2) * this.k;
+    let to;
+    if (readable && k < 0.62) to = { k: 0.8, tx: r.width / 2, ty: r.height / 2 };
+    else {
+      const kk = Math.max(0.15, k);
+      to = { k: kk, tx: r.width / 2 - ((minX + maxX) / 2) * kk, ty: r.height / 2 - ((minY + maxY) / 2) * kk };
     }
+    if (smooth) return this.glideView(to.k, to.tx, to.ty);
+    this.stopView();
+    Object.assign(this, to);
     this.applyTransform();
   }
 
   zoomBy(f, cx, cy) {
+    this.stopView();
     const r = this.host.getBoundingClientRect();
     const x = cx ?? r.width / 2;
     const y = cy ?? r.height / 2;
@@ -170,6 +306,7 @@ export class MapView {
   reveal(id, top = false) {
     const n = this.layout?.byId.get(id);
     if (!n) return;
+    this.stopView();
     const r = this.host.getBoundingClientRect();
     const sx = n.x * this.k + this.tx;
     const sy = n.y * this.k + this.ty;
@@ -298,7 +435,7 @@ export class MapView {
     // a selected topic folded away: its branch on the surface is selected instead
     const hidden = this.selected ? M.pathOf(next, this.selected).slice(0, -1).find((n) => n.collapsed) : null;
     this.change(next, hidden ? hidden.id : this.selected, collapsed ? 'พับทุกกิ่ง' : 'กางทุกกิ่ง');
-    this.fit(32, { readable: true });
+    this.fit(32, { readable: true, smooth: true });
   }
 
   move(step) {
@@ -321,11 +458,12 @@ export class MapView {
   edit(id = this.selected, fresh = false) {
     if (!this.editable || !id) return;
     this.reveal(id, true);
-    const g = this.world.querySelector(`[data-id="${CSS.escape(id)}"]`);
+    const g = this.world.querySelector(`.mm-node[data-id="${CSS.escape(id)}"]`);
     const n = this.layout.byId.get(id);
     if (!g || !n) return;
-    const box = g.getBoundingClientRect();
-    const host = this.host.getBoundingClientRect();
+    // where the topic ends up (it may still be growing or gliding there)
+    const box = { left: (n.x - n.w / 2) * this.k + this.tx, top: (n.y - n.h / 2) * this.k + this.ty, width: n.w * this.k, height: n.h * this.k };
+    const host = { left: 0, top: 0 };
     const st = M.styleAt(n.depth);
     const ta = document.createElement('textarea');
     ta.className = `mm-edit d${Math.min(n.depth, 2)}`;
@@ -392,17 +530,19 @@ export class MapView {
     ghost.classList.add('mm-ghost');
     const label = `${n.text.length > 24 ? `${n.text.slice(0, 23)}…` : n.text}${ids.length > 1 ? `  +${ids.length - 1}` : ''}`;
     const w = Math.min(280, measure(label, M.STYLE[2]) + 28);
-    ghost.innerHTML = `<rect x="${-w / 2}" y="-18" width="${w}" height="36" rx="12"/><text text-anchor="middle" y="6" font-size="15" font-weight="600">${esc(label)}</text>`;
+    // lifted: it pops up under the finger (styles.css .mm-lift)
+    ghost.innerHTML = `<g class="mm-lift"><rect x="${-w / 2}" y="-18" width="${w}" height="36" rx="12"/><text text-anchor="middle" y="6" font-size="15" font-weight="600">${esc(label)}</text></g>`;
     const line = document.createElementNS(NS, 'path');
     line.classList.add('mm-drop-line');
     this.world.append(line, ghost);
-    this.drag = { ids, moving, ghost, line, target: null, where: null };
+    this.drag = { ids, moving, ghost, line, target: null, where: null, home: { x: n.x, y: n.y }, at: { x: n.x, y: n.y } };
     return true;
   }
 
   updateDrag(clientX, clientY) {
     const d = this.drag;
     const p = this.toWorld(clientX, clientY);
+    d.at = { x: p.x, y: p.y - 34 };
     d.ghost.setAttribute('transform', `translate(${p.x.toFixed(1)} ${(p.y - 34).toFixed(1)})`);
     // near an edge: the map slides along
     const r = this.host.getBoundingClientRect();
@@ -445,15 +585,36 @@ export class MapView {
     const d = this.drag;
     this.drag = null;
     if (!d) return;
-    d.ghost.remove();
     d.line.remove();
     for (const g of this.world.querySelectorAll('.lifted, .drop')) g.classList.remove('lifted', 'drop');
-    if (!drop || !d.target) return;
-    const next = M.moveNodes(this.map, d.ids, d.target.id, d.where);
+    const next = drop && d.target ? M.moveNodes(this.map, d.ids, d.target.id, d.where) : this.map;
+    // dropped: the ghost settles into its new place; not dropped: it flies back home
+    const t = next !== this.map ? d.target : null;
+    this.flyGhost(d.ghost, d.at, t ? { x: t.x, y: t.y } : d.home, !!t);
     if (next === this.map) return;
+    this.onCommand('buzz', d.ids[0]);
     const keep = this.selection();
     this.change(next, keep[0], d.ids.length > 1 ? `ย้าย ${d.ids.length} หัวข้อ` : 'ย้ายหัวข้อ');
     if (keep.length > 1) this.selectMany(keep);
+  }
+
+  /** The drag ghost goes from where it is to `to`, shrinking and fading (then it is removed). */
+  flyGhost(ghost, from, to, dropped) {
+    if (calm() || !from) return ghost.remove();
+    ghost.style.pointerEvents = 'none';
+    this.world.append(ghost); // after a redraw it stays on top
+    const start = performance.now();
+    const dur = dropped ? 0.26 : GLIDE_S;
+    const step = (now) => {
+      const t = (now - start) / 1000;
+      if (t >= dur || !ghost.isConnected) return ghost.remove();
+      const e = dropped ? 1 - Math.pow(1 - t / dur, 3) : spring(t, ...GLIDE);
+      const s = dropped ? 1 - 0.5 * e : 1 - 0.25 * Math.min(1, e);
+      ghost.setAttribute('transform', `translate(${lerp(from.x, to.x, e).toFixed(1)} ${lerp(from.y, to.y, e).toFixed(1)}) scale(${s.toFixed(3)})`);
+      ghost.style.opacity = String(Math.max(0, dropped ? 1 - e : 1 - Math.min(1, t / dur) ** 2));
+      requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
   }
 
   // ---- input ------------------------------------------------------------------
@@ -464,6 +625,7 @@ export class MapView {
     let downAt = null;
     let hold = 0;
     svg.addEventListener('pointerdown', (e) => {
+      this.stopView();
       if (e.button > 0) return; // the right button opens the menu (contextmenu)
       svg.setPointerCapture(e.pointerId);
       this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -580,6 +742,7 @@ export class MapView {
       'wheel',
       (e) => {
         e.preventDefault();
+        this.stopView();
         const r = this.host.getBoundingClientRect();
         if (e.ctrlKey || e.metaKey) this.zoomBy(Math.exp(-e.deltaY * 0.01), e.clientX - r.left, e.clientY - r.top);
         else {
@@ -606,7 +769,7 @@ export class MapView {
     if (ctrl) {
       if (k === 'z') return run(() => this.onCommand(e.shiftKey ? 'redo' : 'undo'));
       if (k === 'y') return run(() => this.onCommand('redo'));
-      if (k === '0') return run(() => this.fit());
+      if (k === '0') return run(() => this.fit(32, { smooth: true }));
       if (!this.editable) return;
       if (k === 'a') return run(() => this.selectAll());
       if (!sel) return;
@@ -623,7 +786,7 @@ export class MapView {
       '+': () => this.zoomBy(1.2),
       '=': () => this.zoomBy(1.2),
       '-': () => this.zoomBy(1 / 1.2),
-      0: () => this.fit(),
+      0: () => this.fit(32, { smooth: true }),
       Escape: () => (this.multi ? this.onCommand('multi-off') : this.picked.size ? this.select(sel) : this.select(null)),
       ArrowLeft: () => this.walk('left'),
       ArrowRight: () => this.walk('right'),

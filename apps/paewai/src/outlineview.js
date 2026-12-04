@@ -4,6 +4,7 @@
 // canvas (mapview.js) it only edits the map and hands it on through onChange(map, label).
 
 import * as M from './lib/mindmap.js';
+import { flip } from './motion.js';
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
@@ -49,6 +50,11 @@ export class OutlineView {
 
   render() {
     if (!this.map) return;
+    // rows added, removed, moved or folded glide (motion.js); typing in a row moves nothing
+    flip(() => this.draw(), { root: this.el });
+  }
+
+  draw() {
     const rows = M.flatten(this.map);
     this.el.innerHTML = rows
       .map(({ node, depth, kids }) => {
@@ -65,7 +71,7 @@ export class OutlineView {
               : '';
         const sub = d?.sub ? `<small class="ol-sub${d.late ? ' late' : ''}">${esc(d.sub)}</small>` : '';
         const sel = node.id === this.selected ? ' sel' : '';
-        return `<div class="ol-row d${Math.min(depth, 2)}${sel}${mark === 'done' ? ' done' : ''}" role="treeitem" aria-level="${depth + 1}" style="--depth:${depth}" data-row="${esc(node.id)}">${fold}${icon}<span class="ol-main"><input class="ol-text" data-id="${esc(node.id)}" value="${esc(node.text)}" enterkeyhint="next" autocomplete="off" aria-label="หัวข้อ">${sub}</span><button type="button" class="ol-more" data-menu="${esc(node.id)}" aria-label="เมนูหัวข้อนี้" tabindex="-1"><svg aria-hidden="true"><use href="#i-more"/></svg></button></div>`;
+        return `<div class="ol-row d${Math.min(depth, 2)}${sel}${mark === 'done' ? ' done' : ''}" role="treeitem" aria-level="${depth + 1}" style="--depth:${depth}" data-row="${esc(node.id)}" data-flip="o:${esc(node.id)}">${fold}${icon}<span class="ol-main"><input class="ol-text" data-id="${esc(node.id)}" value="${esc(node.text)}" enterkeyhint="next" autocomplete="off" aria-label="หัวข้อ">${sub}</span><button type="button" class="ol-more" data-menu="${esc(node.id)}" aria-label="เมนูหัวข้อนี้" tabindex="-1"><svg aria-hidden="true"><use href="#i-more"/></svg></button></div>`;
       })
       .join('');
   }

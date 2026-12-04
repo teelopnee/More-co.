@@ -43,7 +43,20 @@
   /* numbers that tick (timer, money) keep a steady width */
   --font-num: ui-rounded, "SF Pro Rounded", "Samsung Sans Num", system-ui, "Roboto", sans-serif;
   --ease-in: cubic-bezier(.4, 0, 1, 1);
+  /* Springs (Apple's response/damping, drawn as linear() by motion.js's numbers): --spring glides
+     without a visible bounce, --spring-pop overshoots a little, --spring-sheet settles softly.
+     Browsers without linear() get the nearest cubic-bezier. */
+  --spring: cubic-bezier(.22, .25, 0, 1);
+  --spring-pop: cubic-bezier(.34, 1.4, .64, 1);
+  --spring-sheet: cubic-bezier(.22, .25, 0, 1);
   color-scheme: light dark;
+}
+@supports (transition-timing-function: linear(0, 1)) {
+  :root {
+    --spring: linear(0, 0.035, 0.12, 0.228, 0.345, 0.458, 0.563, 0.655, 0.734, 0.799, 0.851, 0.893, 0.926, 0.95, 0.969, 0.982, 0.991, 0.997, 1.001, 1.003, 1.005, 1.005, 1.005, 1.005, 1.004, 1.003, 1.003, 1.002, 1);
+    --spring-pop: linear(0, 0.051, 0.173, 0.328, 0.488, 0.636, 0.764, 0.865, 0.942, 0.995, 1.029, 1.047, 1.054, 1.053, 1.048, 1.04, 1.031, 1.023, 1.015, 1.009, 1.005, 1.001, 0.999, 0.998, 0.997, 0.997, 0.997, 0.998, 1);
+    --spring-sheet: linear(0, 0.02, 0.069, 0.137, 0.216, 0.299, 0.381, 0.46, 0.534, 0.602, 0.663, 0.717, 0.765, 0.806, 0.841, 0.871, 0.897, 0.918, 0.935, 0.95, 0.961, 0.971, 0.978, 0.984, 0.989, 0.992, 0.995, 0.997, 1);
+  }
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -86,8 +99,26 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 button, input, textarea, select { font: inherit; color: inherit; }
-button { cursor: pointer; transition: transform .2s var(--ease), background-color .25s var(--ease), color .25s var(--ease), opacity .25s var(--ease); }
-button:active:not(:disabled) { transform: scale(.97); }
+/* Press feedback: down quickly, back up on a spring (iOS). */
+button { cursor: pointer; transition: transform .55s var(--spring-pop), background-color .25s var(--ease), color .25s var(--ease), opacity .25s var(--ease); }
+button:active:not(:disabled) { transform: scale(.96); transition: transform .1s ease-out, background-color .08s, color .25s var(--ease), opacity .25s var(--ease); }
+.chip:active:not(:disabled), .kind-chip:active, .icon-btn:active:not(:disabled), .send:active { transform: scale(.9); }
+/* while a list animates (motion.js), rows may glide past its rounded edge */
+.flipping .list, .flipping .nc-list { overflow: visible; }
+.flip-ghost { box-sizing: border-box; }
+.lift-off {
+  position: fixed;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  padding: 0 20px;
+  overflow: hidden;
+  color: var(--ink);
+  font: 17px/1.3 var(--font);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
 :focus-visible { outline: 2px solid var(--control); outline-offset: 2px; }
 svg { width: 22px; height: 22px; flex: none; }
 h1, h2, h3 { margin: 0; }
@@ -154,7 +185,7 @@ code { font: inherit; background: var(--sunk); padding: 2px 10px; border-radius:
   border-radius: 20px;
   background: var(--sunk);
   opacity: 0;
-  transition: transform .4s var(--ease), width .4s var(--ease), height .4s var(--ease);
+  transition: transform .55s var(--spring-pop), width .45s var(--spring), height .45s var(--spring);
 }
 .tabs.ready .tab-ink { opacity: 1; }
 .tabs button {
@@ -251,8 +282,11 @@ main {
   width: 100%;
   padding: 0 16px calc(var(--nav-h) + 132px + env(safe-area-inset-bottom));
 }
-.view:not([hidden]) { animation: view-in .35s var(--ease); }
-@keyframes view-in { from { opacity: 0; transform: translateY(10px); } }
+.view:not([hidden]) { animation: view-in .5s var(--spring); }
+/* the next page comes in from the side of its tab (setView sets --view-dx) */
+@keyframes view-in { from { opacity: 0; transform: translate(var(--view-dx, 0px), 8px); } }
+.seg-part:not([hidden]), #search-results:not([hidden]) { animation: fade-up .4s var(--spring); }
+@keyframes fade-up { from { opacity: 0; transform: translateY(6px); } }
 
 .banner {
   display: flex;
@@ -332,8 +366,10 @@ main {
   height: 23px;
   border: 2px solid var(--faint);
   border-radius: 50%;
-  transition: background-color .25s var(--ease), border-color .25s var(--ease);
+  transition: background-color .25s var(--ease), border-color .25s var(--ease), transform .5s var(--spring-pop);
 }
+.task .check:active { transform: none; }
+.task .check:active::before { transform: scale(.82); transition: transform .1s ease-out; }
 .task .check svg { grid-area: 1 / 1; width: 15px; height: 15px; color: #fff; opacity: 0; transform: scale(.5); transition: opacity .2s, transform .3s var(--ease); }
 .task .body {
   flex: 1;
@@ -362,6 +398,16 @@ main {
 .task.done .check svg { opacity: 1; transform: none; }
 .task.pop .check::before { animation: check-pop .4s var(--ease); }
 @keyframes check-pop { 35% { transform: scale(1.25); } }
+/* A tick (motion.js marks a row that just became done): the circle fills with a pop, the tick
+   draws, the text is struck through. Untick: the circle empties with a smaller pop. */
+.just-done .check::before, .just-done > .nc-check::before, .just-done > .nl-check::before, .just-done > .ol-check { animation: tick-fill .55s var(--spring-pop); }
+.just-undone .check::before, .just-undone > .nc-check::before, .just-undone > .nl-check::before, .just-undone > .ol-check { animation: tick-empty .45s var(--spring-pop); }
+@keyframes tick-fill { 0% { transform: scale(.6); } }
+@keyframes tick-empty { 0% { transform: scale(.85); } }
+.just-done .check svg, .just-done > .nc-check svg, .just-done > .ol-check svg { stroke-dasharray: 19; animation: tick-draw .34s .07s cubic-bezier(.3, 0, .2, 1) backwards; }
+@keyframes tick-draw { from { stroke-dashoffset: 19; opacity: 1; transform: none; } to { stroke-dashoffset: 0; } }
+.just-done .text, .just-done > span, .just-done input[type="text"], .just-done .ol-text { animation: strike .45s var(--ease) both; }
+@keyframes strike { from { color: var(--ink); text-decoration-color: transparent; } }
 .task.flash .row { animation: flash 1.2s var(--ease); }
 @keyframes flash { from { background: var(--tint); } }
 
@@ -412,13 +458,6 @@ main {
 .ahead-empty { margin: 4px 8px; color: var(--dim); font-size: 15px; text-align: center; }
 .swipe-tip { margin: 16px 0 0; color: var(--dim); font-size: 13px; text-align: center; }
 
-/* View transitions: tasks glide to their new place (One UI curve). */
-::view-transition-old(root), ::view-transition-new(root) { animation: none; }
-::view-transition-group(*) { animation-duration: .38s; animation-timing-function: var(--ease); }
-::view-transition-new(*):only-child { animation: vt-in .35s var(--ease); }
-::view-transition-old(*):only-child { animation: vt-out .2s var(--ease-in) forwards; }
-@keyframes vt-in { from { opacity: 0; transform: translateY(-8px); } }
-@keyframes vt-out { to { opacity: 0; transform: scale(.96); } }
 
 /* ---------- notes ---------- */
 
@@ -611,11 +650,11 @@ main {
   color: #fff;
   font-size: 15px;
   transform: translateX(-50%);
-  animation: toast-in .35s var(--ease);
+  animation: toast-in .7s var(--spring-pop);
 }
 .toast span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .toast button { flex: none; min-height: 38px; padding: 0 14px; border: 0; border-radius: 19px; background: none; color: #74b3ff; font-weight: 700; }
-@keyframes toast-in { from { opacity: 0; transform: translate(-50%, 10px); } }
+@keyframes toast-in { from { opacity: 0; transform: translate(-50%, 28px) scale(.92); } 40% { opacity: 1; } }
 
 dialog {
   width: min(560px, calc(100% - 24px));
@@ -628,9 +667,20 @@ dialog {
   color: var(--ink);
   box-shadow: 0 20px 60px -20px rgb(0 0 0 / 40%);
 }
-dialog[open] { animation: sheet-in .4s var(--ease); }
+dialog[open] { animation: sheet-in .5s var(--spring-sheet); }
 dialog::backdrop { background: var(--scrim); animation: fade-in .3s var(--ease); }
-@keyframes sheet-in { from { opacity: 0; transform: translateY(40px); } }
+@keyframes sheet-in { from { opacity: 0; transform: translateY(60px); } 30% { opacity: 1; } }
+/* Closing slides the sheet away (where the browser can keep a closing dialog on top: Chrome and
+   the Android WebView). Elsewhere it closes at once, as before. Nothing waits for it: the page
+   under it works straight away. */
+@supports (overlay: auto) {
+  dialog { transition: opacity .22s var(--ease-in), transform .26s var(--ease-in), overlay .26s allow-discrete, display .26s allow-discrete; }
+  dialog:not([open]) { opacity: 0; transform: translateY(44px); pointer-events: none; }
+  dialog.popover:not([open]) { transform: scale(.94); }
+  dialog.full:not([open]) { transform: translateY(28px) scale(.985); }
+  dialog::backdrop { transition: opacity .26s var(--ease), overlay .26s allow-discrete, display .26s allow-discrete; }
+  dialog:not([open])::backdrop { opacity: 0; pointer-events: none; }
+}
 @keyframes fade-in { from { opacity: 0; } }
 #task-form, #item-form, .sheet { display: grid; gap: 14px; padding: 24px 20px 8px; }
 #task-form h2, #item-form h2, .sheet-head h2 { font-size: 20px; font-weight: 700; padding: 0 4px; }
@@ -673,9 +723,10 @@ dialog.popover {
   box-shadow: 0 16px 48px -12px rgb(0 0 0 / 35%);
   transform-origin: top right;
 }
-dialog.popover[open] { animation: pop-in .25s var(--ease); }
+dialog.popover[open] { animation: pop-in .45s var(--spring-pop); }
 dialog.popover::backdrop { background: transparent; }
-@keyframes pop-in { from { opacity: 0; transform: scale(.9); } }
+/* grows from the point that opened it (motion.js sets transform-origin) */
+@keyframes pop-in { from { opacity: 0; transform: scale(.6); } 35% { opacity: 1; } }
 .menu-list { display: grid; }
 .menu-list button { min-height: 50px; padding: 0 22px; border: 0; background: none; text-align: left; font-size: 16px; }
 .menu-list button:active { transform: none; background: var(--sunk); }
@@ -827,7 +878,7 @@ html.panel .board { grid-template-columns: 1fr; gap: 20px; }
 html.panel .toast { bottom: 16px; }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after, ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) {
+  *, *::before, *::after {
     animation-duration: .01ms !important;
     animation-delay: 0s !important;
     transition-duration: .01ms !important;
@@ -1104,7 +1155,7 @@ dialog.full {
   background: var(--bg);
   overflow: hidden;
 }
-dialog.full[open] { animation: full-in .38s var(--ease); }
+dialog.full[open] { animation: full-in .5s var(--spring-sheet); }
 @keyframes full-in { from { opacity: 0; transform: translateY(28px) scale(.985); } }
 @media (min-width: 840px) {
   dialog.full { width: min(1040px, 94vw); height: min(92dvh, 980px); margin: auto; border-radius: 30px; box-shadow: 0 30px 80px -24px rgb(0 0 0 / 45%); }
@@ -1273,7 +1324,14 @@ dialog.full[open] { animation: full-in .38s var(--ease); }
 .mm-host { --mm-dim: var(--dim); }
 
 /* dragging: the moving topics fade, the target lights up, a line shows where it goes */
-.mm-node.lifted { opacity: .3; }
+.mm-node.lifted { opacity: .3; transition: opacity .2s var(--ease); }
+/* a ticked ☐ on a branch: the box fills with a pop and the tick draws */
+.mm-node.ticked .mm-box2 { transform-box: fill-box; transform-origin: center; animation: tick-fill .55s var(--spring-pop); }
+.mm-node.ticked .mm-tick { stroke-dasharray: 14; animation: tick-draw-mm .34s .07s cubic-bezier(.3, 0, .2, 1) backwards; }
+@keyframes tick-draw-mm { from { stroke-dashoffset: 14; } to { stroke-dashoffset: 0; } }
+.mm-node.held { transition: opacity .2s; }
+.mm-ghost .mm-lift { transform-box: fill-box; transform-origin: center; animation: mm-lift .5s var(--spring-pop); }
+@keyframes mm-lift { from { transform: scale(.8); opacity: .4; } }
 .mm-node.held .mm-box { stroke: var(--control); stroke-width: 3; stroke-dasharray: 5 4; }
 .mm-node.drop .mm-box { stroke: var(--control); stroke-width: 3.5; fill: color-mix(in srgb, var(--control) 14%, var(--card)); }
 .mm-drop-line { stroke: var(--control); stroke-width: 4; stroke-linecap: round; fill: none; }
@@ -1430,14 +1488,15 @@ dialog.popover.at-point { position: fixed; margin: 0; transform-origin: top left
   text-align: left;
   overflow: hidden;
   cursor: pointer;
-  transition: transform .18s var(--ease), box-shadow .18s var(--ease);
+  transition: transform .55s var(--spring-pop), box-shadow .18s var(--ease);
   -webkit-tap-highlight-color: transparent;
   content-visibility: auto;
   contain-intrinsic-size: auto 140px;
 }
 .note-card > :not(.nc-imgs):not(.memo-pin) { margin-inline: 16px; }
 .note-card > :first-child:not(.nc-imgs) { margin-top: 14px; }
-.note-card:active { transform: scale(.98); }
+.note-card:active { transform: scale(.97); transition: transform .12s ease-out, box-shadow .18s var(--ease); }
+.note-card:has(.nc-check:active):active { transform: none; }
 .note-card:focus-visible { outline: 2px solid var(--control); outline-offset: 2px; }
 @media (hover: hover) { .note-card:hover { box-shadow: var(--shadow); } }
 .note-card.pinned { box-shadow: none; }
@@ -1462,7 +1521,13 @@ dialog.popover.at-point { position: fixed; margin: 0; transform-origin: top left
 .nc-list li { display: flex; align-items: flex-start; gap: 8px; min-height: 28px; }
 .nc-list li span { padding-top: 3px; overflow-wrap: anywhere; line-height: 1.4; }
 .nc-check { flex: none; display: grid; place-items: center; width: 28px; height: 28px; margin-left: -5px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--dim); }
-.nc-check::before { content: ""; width: 17px; height: 17px; border: 2px solid currentColor; border-radius: 5px; }
+.nc-check::before { content: ""; grid-area: 1 / 1; width: 17px; height: 17px; border: 2px solid currentColor; border-radius: 5px; transition: background-color .2s var(--ease), border-color .2s var(--ease); }
+.nc-check svg { grid-area: 1 / 1; width: 13px; height: 13px; color: #fff; opacity: 0; transform: scale(.5); transition: opacity .2s, transform .3s var(--ease); }
+.nc-check:active { transform: scale(.85); }
+.nc-list li.done .nc-check { color: var(--control); }
+.nc-list li.done .nc-check::before { background: var(--control); }
+.nc-list li.done .nc-check svg { opacity: 1; transform: none; }
+.nc-list li.done span { color: var(--dim); text-decoration: line-through; }
 .nc-rest { margin-block: 0; color: var(--dim); font-size: 13.5px; }
 .nc-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: color-mix(in srgb, var(--ink) 52%, transparent); font-size: 12.5px; }
 .nc-foot svg { width: 13px; height: 13px; }
@@ -1494,6 +1559,7 @@ dialog.note-sheet { background: var(--note-bg, var(--card)); transition: backgro
 .nl-row.done input[type="text"] { color: var(--dim); text-decoration: line-through; }
 .nl-check { flex: none; display: grid; place-items: center; width: 40px; height: 40px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--dim); }
 .nl-check::before { content: ""; width: 20px; height: 20px; border: 2px solid currentColor; border-radius: 6px; }
+.nl-check:active { transform: scale(.85); }
 .nl-row.done .nl-check::before { border-color: var(--control); background: var(--control) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='M5 10.5l3.2 3.2L15 6.8' fill='none' stroke='%23fff' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 16px no-repeat; }
 .nl-x { flex: none; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--dim); font-size: 20px; line-height: 1; opacity: 0; }
 .nl-row:focus-within .nl-x, .nl-row:hover .nl-x { opacity: 1; }

@@ -465,11 +465,15 @@ export function clearBought(state) {
   return { ...state, shop: state.shop.filter((i) => !i.done) };
 }
 
-/** [{ cat, items }] in store-walk order, then what is already in the basket. */
-export function shopGroups(state) {
-  const open = state.shop.filter((i) => !i.done);
+/**
+ * [{ cat, items }] in store-walk order, then what is already in the basket. Items in `keep` were
+ * just ticked: they stay in their section (shown ticked) until the tick can no longer be taken back.
+ */
+export function shopGroups(state, keep = null) {
+  const stays = (i) => !i.done || !!keep?.has(i.id);
+  const open = state.shop.filter(stays);
   const groups = SHOP_SECTIONS.map((cat) => ({ cat, items: open.filter((i) => i.cat === cat) })).filter((g) => g.items.length);
-  return { groups, bought: state.shop.filter((i) => i.done), open: open.length };
+  return { groups, bought: state.shop.filter((i) => !stays(i)), open: open.filter((i) => !i.done).length };
 }
 
 // ---------------------------------------------------------------------------

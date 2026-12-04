@@ -18,6 +18,10 @@ import * as L from './lib/maplinks.js';
 import * as H from './lib/history.js';
 import { MapView } from './mapview.js';
 import { OutlineView } from './outlineview.js';
+import * as K from './lib/ticks.js';
+import * as Mo from './motion.js';
+
+Mo.install();
 
 const VERSION = 'dev';
 
@@ -209,47 +213,78 @@ let rendered = Promise.resolve();
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 
 /**
- * Names the tasks that are on screen, so the view transition moves them. Tasks scrolled out of a
- * column stay unnamed: their snapshots would be drawn without the column's clipping.
+ * Runs a redraw with motion: items that moved glide to their new place, new ones grow in, removed
+ * ones fade where they were (motion.js, FLIP). The DOM is final at once, so nothing waits for it.
  */
-function nameVisible(on = true) {
-  const top = Math.max(0, $('.dock').getBoundingClientRect().bottom);
-  for (const li of $$('.task')) {
-    li.style.viewTransitionName = '';
-    if (!on || !/^[\w-]+$/.test(li.dataset.id)) continue;
-    const r = li.getBoundingClientRect();
-    if (!r.height) continue;
-    const col = li.closest('.col');
-    const head = col?.querySelector('.col-head')?.getBoundingClientRect();
-    const box = col?.getBoundingClientRect();
-    const from = Math.max(top, head && col.scrollHeight > col.clientHeight ? head.bottom : 0, 0);
-    const to = Math.min(innerHeight, box && col.scrollHeight > col.clientHeight ? box.bottom : innerHeight);
-    if (r.top >= from - 1 && r.bottom <= to + 1) li.style.viewTransitionName = `t-${li.dataset.id}`;
-  }
+function animated(update) {
+  Mo.flip(update);
+  return Promise.resolve();
 }
 
-let transitions = 0;
+// ---- ticks that can be taken back (lib/ticks.js) ----
+// A ticked item stays where it was, shown ticked, for K.HOLD_MS; a tap in that time unticks it.
+// Keys: 't:<task id>' → { before, after } (the task before and after the tick), 's:<shop id>',
+// 'm:<note id>:<item index>' (a checklist item on a card), and checklist items in the note sheet.
+const held = new Map();
+let holdTimer = 0;
 
-/** Runs a DOM update as a view transition: tasks glide to where they now belong. */
-function animated(update) {
-  if (!document.startViewTransition || calm.matches || document.visibilityState !== 'visible') {
-    update();
-    return Promise.resolve();
+/** Keeps a tick in place; every new tick restarts the wait, so a run of ticks moves together. */
+function hold(key, value = true) {
+  held.set(key, value);
+  clearTimeout(holdTimer);
+  holdTimer = setTimeout(releaseHolds, K.HOLD_MS);
+}
+
+/** The wait is over: ticked items move to where they belong. */
+function releaseHolds() {
+  clearTimeout(holdTimer);
+  if (!held.size) return;
+  held.clear();
+  rendered = animated(() => {
+    render();
+    if (noteDialog?.open && draft?.list) {
+      // typing in another line meanwhile: it keeps the caret
+      const el = document.activeElement?.closest?.('#note-list .nl-row') ? document.activeElement : null;
+      const at = el && { i: el.closest('.nl-row').dataset.i, start: el.selectionStart, end: el.selectionEnd };
+      renderDraftList();
+      const back = at && $(`#note-list .nl-row[data-i="${at.i}"] input[type="text"]`);
+      if (back) {
+        back.focus({ preventScroll: true });
+        back.setSelectionRange(at.start, at.end);
+      }
+    }
+  });
+}
+
+/** Task id → hold, for lib/ticks.js. */
+function taskHolds() {
+  const out = new Map();
+  for (const [k, v] of held) if (k.startsWith('t:')) out.set(k.slice(2), v);
+  return out;
+}
+
+/** The task as the screen shows it (a held tick: as it was, ticked). */
+const shownTask = (t) => K.heldTasks([t], taskHolds())[0];
+
+/**
+ * Ticks a task, or takes back a tick that is still held. Returns the next state and what happened
+ * ('tick' | 'untick' | 'reopen'). `after` is filled in by keepTick once the state is saved.
+ */
+function tickState(id) {
+  const h = held.get(`t:${id}`);
+  const t = state.tasks.find((x) => x.id === id);
+  if (h && t && h.after === t) {
+    held.delete(`t:${id}`);
+    return { next: K.untickTask(state, h.before), what: 'untick' };
   }
-  try {
-    const n = ++transitions;
-    nameVisible();
-    const t = document.startViewTransition(() => {
-      update();
-      nameVisible();
-    });
-    t.ready.catch(() => {}); // skipped when another change starts first: fine
-    t.finished.then(() => n === transitions && nameVisible(false), () => {});
-    return t.updateCallbackDone.catch(() => {});
-  } catch {
-    update();
-    return Promise.resolve();
-  }
+  const r = K.tickTask(state, id);
+  return { next: r.state, what: r.before ? 'tick' : 'reopen', before: r.before };
+}
+
+/** After a tick was saved: hold it in place. */
+function keepTick(id, before) {
+  const after = state.tasks.find((x) => x.id === id);
+  if (before && after) hold(`t:${id}`, { before, after });
 }
 
 /**
@@ -277,6 +312,7 @@ function undo() {
   if (!undoState) return;
   state = Y.stamp(state, undoState);
   undoState = null;
+  held.clear();
   save();
   rendered = animated(render);
   syncNote();
@@ -327,6 +363,8 @@ function inWords(mins) {
 }
 
 function taskItem(t, { withDay = false } = {}) {
+  t = shownTask(t);
+  const shown = K.shownDone(t);
   const overdue = !t.done && t.day && t.day < today;
   const timedToday = !t.done && t.day === today && t.time;
   const mins = timedToday ? minutesUntil(t) : null;
@@ -346,10 +384,10 @@ function taskItem(t, { withDay = false } = {}) {
   if (t.repeat) badges.push(`<span class="badge rep">${icon('i-repeat')}${esc(repeatLabel(t.repeat))}${t.streak > 1 ? ` · ทำแล้ว ${t.streak} ครั้ง` : ''}</span>`);
   if (URL_RE.test(t.text)) badges.push(`<span class="badge">${icon('i-link')}ลิงก์</span>`);
   const later = !t.day || t.day < today ? 'วันนี้' : 'วันถัดไป';
-  return `<li class="task${t.done ? ' done' : ''}" data-id="${esc(t.id)}">
-<div class="swipe" aria-hidden="true"><span class="s-done">${icon('i-check')}${t.done ? 'ยังไม่เสร็จ' : 'เสร็จ'}</span><span class="s-later">${later}${icon('i-arrow')}</span></div>
+  return `<li class="task${shown ? ' done' : ''}${t.held ? ' held' : ''}" data-id="${esc(t.id)}" data-flip="t:${esc(t.id)}">
+<div class="swipe" aria-hidden="true"><span class="s-done">${icon('i-check')}${shown ? 'ยังไม่เสร็จ' : 'เสร็จ'}</span><span class="s-later">${later}${icon('i-arrow')}</span></div>
 <div class="row">
-<button type="button" class="check" data-action="toggle" role="checkbox" aria-checked="${t.done}" aria-label="เสร็จแล้ว: ${esc(t.text)}">${icon('i-check')}</button>
+<button type="button" class="check" data-action="toggle" role="checkbox" aria-checked="${shown}" aria-label="เสร็จแล้ว: ${esc(t.text)}">${icon('i-check')}</button>
 <button type="button" class="body" data-action="open"><span class="text">${esc(t.text)}</span>${badges.length ? `<span class="meta">${badges.join('')}</span>` : ''}</button>
 </div>
 </li>`;
@@ -422,11 +460,12 @@ function renderHero() {
 
 const WEEKDAYS_SHORT = ['อา', 'จ', 'อ', 'พ', 'พฤ', 'ศ', 'ส'];
 
-const openCount = (list) => list.filter((t) => !t.done).length;
+const openCount = (list) => K.openTasks(list).length;
 const countLabel = (n) => (n ? String(n) : '');
 
 function renderTasks() {
-  const v = S.taskViews(state, today, 6);
+  // a task ticked a moment ago is drawn where it was (ticked) until the tick can no longer be taken back
+  const v = S.taskViews({ ...state, tasks: K.heldTasks(state.tasks, taskHolds()) }, today, 6);
 
   const inbox = $('#col-inbox');
   $('.count', inbox).textContent = countLabel(openCount(v.inbox));
@@ -448,7 +487,7 @@ function renderTasks() {
   $('#week').innerHTML = week
     .map(({ day, tasks }) => {
       const d = fromKey(day);
-      const dots = tasks.slice(0, 3).map((t) => `<i${t.done ? ' class="done"' : ''}></i>`).join('');
+      const dots = tasks.slice(0, 3).map((t) => `<i${K.shownDone(t) ? ' class="done"' : ''}></i>`).join('');
       const cls = `${day === today ? 'is-today' : ''}${d.getDay() === 0 ? ' sun' : ''}`;
       return `<button type="button" role="listitem" class="${cls}" data-day="${day}" aria-label="${esc(shortDate(day, today))} ${tasks.length} เรื่อง"><span class="wd">${WEEKDAYS_SHORT[d.getDay()]}</span><span class="dn">${d.getDate()}</span><span class="dots">${dots}</span></button>`;
     })
@@ -458,7 +497,7 @@ function renderTasks() {
     .map((g) => {
       const label = dayLabel(g.day, today);
       const date = shortDate(g.day, today);
-      return `<section class="day" id="day-${g.day}"><h3>${esc(label)}${label === date ? '' : ` <span class="dn2">${esc(date)}</span>`}</h3><ul class="list">${g.tasks.map((t) => taskItem(t)).join('')}</ul></section>`;
+      return `<section class="day" id="day-${g.day}" data-flip="day:${g.day}"><h3>${esc(label)}${label === date ? '' : ` <span class="dn2">${esc(date)}</span>`}</h3><ul class="list">${g.tasks.map((t) => taskItem(t)).join('')}</ul></section>`;
     });
   if (v.later.length) {
     days.push(`<section class="day"><h3>หลังจากนั้น</h3><ul class="list">${v.later.map((t) => taskItem(t, { withDay: true })).join('')}</ul></section>`);
@@ -587,14 +626,20 @@ $('#capture').addEventListener('submit', (e) => {
     input.focus();
     return;
   }
+  // what was typed lifts off as it is filed (the input itself is free again straight away)
+  Mo.liftOff(text, input.getBoundingClientRect());
   input.value = '';
   dropWhen = false;
   forceKind = null;
   updateHint();
   input.focus();
   if (!res) return;
+  buzz(8);
   toast(res.msg, { label: 'เลิกทำ', run: undo });
   if (res.kind === 'task' && view === 'tasks') flash(res.id);
+  // filed on another page: its tab nods
+  const page = res.kind === 'note' || res.kind === 'rec' ? 'notes' : res.kind === 'money' ? 'money' : 'tasks';
+  if (page !== view) Mo.bounce($(`.tabs [data-view="${page}"]`));
 });
 
 input.addEventListener('input', updateHint);
@@ -746,7 +791,13 @@ if (Speech) {
 // ---------------------------------------------------------------------------
 // Tabs
 
+const VIEW_ORDER = ['tasks', 'notes', 'money', 'focus'];
+
 function setView(next) {
+  // the new page slides in from the side of its tab (Ctrl+1–4 and the tabs alike)
+  const step = Math.sign(VIEW_ORDER.indexOf(next) - VIEW_ORDER.indexOf(view));
+  document.documentElement.style.setProperty('--view-dx', `${step * 28}px`);
+  if (next !== view) buzz(4);
   view = next;
   document.documentElement.dataset.view = next;
   for (const tab of $$('.tabs [role="tab"]')) tab.setAttribute('aria-selected', String(tab.dataset.view === next));
@@ -795,8 +846,11 @@ function onListClick(e) {
   }
   if (action === 'shop-toggle' && shopId) {
     const was = state.shop.find((i) => i.id === shopId)?.done;
+    // ticked: it stays in its section for a moment (tap again to take it back), then goes to the basket
+    held.delete(`s:${shopId}`);
+    if (!was) hold(`s:${shopId}`);
     commit(S.toggleShop(state, shopId), { undoable: true, animate: true });
-    if (!was) buzz(10);
+    buzz(was ? 6 : 10);
   } else if (action === 'shop-open' && shopId) {
     openItem('shop', shopId);
   } else if (action === 'clear-bought') {
@@ -819,14 +873,24 @@ function onListClick(e) {
 $('#view-tasks').addEventListener('click', onListClick);
 $('#search-results').addEventListener('click', onListClick);
 
-/** Tick a task off (or back on) with a little pop. */
+/**
+ * Tick a task off (or back on). A tick stays in place for a moment (tap again to take it back);
+ * a repeating task shows ticked there, then moves on to its next date.
+ */
 function toggle(id) {
-  const wasDone = state.tasks.find((t) => t.id === id)?.done;
-  commit(S.toggleDone(state, id), { undoable: true, animate: true });
-  if (!wasDone) {
+  const r = tickState(id);
+  const t = state.tasks.find((x) => x.id === id);
+  // saved first, then held, then drawn: it is drawn ticked in its place
+  commit(r.next, { undoable: true, redraw: false });
+  if (r.what === 'tick') keepTick(id, r.before);
+  rendered = animated(render);
+  if (r.what === 'tick') {
     buzz(12);
-    flash(id, 'pop', false);
-  }
+    if (t?.repeat) {
+      const next = state.tasks.find((x) => x.id === id);
+      toast(`เสร็จแล้ว รอบหน้า${describeWhen(next.day, next.time, today)}`, { label: 'เลิกทำ', run: undo });
+    }
+  } else buzz(6);
 }
 
 /** Left swipe: inbox → today, today or later → the next day (time kept). */
@@ -923,13 +987,13 @@ $('#week').addEventListener('click', (e) => {
 // Shopping list, quick notes, search, money
 
 function shopItem(i) {
-  return `<li class="task shop-item${i.done ? ' done' : ''}" data-shop="${esc(i.id)}"><div class="row">
+  return `<li class="task shop-item${i.done ? ' done' : ''}" data-shop="${esc(i.id)}" data-flip="s:${esc(i.id)}"><div class="row">
 <button type="button" class="check" data-action="shop-toggle" role="checkbox" aria-checked="${i.done}" aria-label="ซื้อแล้ว: ${esc(i.text)}">${icon('i-check')}</button>
 <button type="button" class="body" data-action="shop-open"><span class="text">${esc(i.text)}</span></button></div></li>`;
 }
 
 function renderShop() {
-  const g = S.shopGroups(state);
+  const g = S.shopGroups(state, new Set([...held.keys()].filter((k) => k.startsWith('s:')).map((k) => k.slice(2))));
   $('#shop-block').hidden = !state.shop.length;
   $('#shop-count').textContent = countLabel(g.open);
   $('#clear-bought').hidden = !g.bought.length;
@@ -989,11 +1053,12 @@ function noteCard(m) {
   let body = '';
   if (m.list) {
     const items = N.listItems(m.text).map((it, i) => ({ ...it, i }));
-    const open = items.filter((it) => !it.done);
-    const done = items.length - open.length;
+    // an item ticked a moment ago stays on the card, ticked, until the tick can no longer be taken back
+    const { open } = K.splitItems(items, held, (it) => `m:${m.id}:${it.i}`);
+    const done = items.filter((it) => it.done).length - open.filter((it) => it.done).length;
     const rest = [open.length > 7 ? `อีก ${open.length - 7} รายการ` : '', done ? `ติ๊กแล้ว ${done}` : ''].filter(Boolean).join(' · ');
     body =
-      (open.length ? `<ul class="nc-list">${open.slice(0, 7).map((it) => `<li><button type="button" class="nc-check" data-tick="${it.i}" aria-label="ติ๊ก: ${esc(it.text)}"></button><span>${esc(it.text)}</span></li>`).join('')}</ul>` : '') +
+      (open.length ? `<ul class="nc-list">${open.slice(0, 7).map((it) => `<li class="${it.done ? 'done' : ''}" data-flip="m:${esc(m.id)}:${it.i}"><button type="button" class="nc-check" data-tick="${it.i}" role="checkbox" aria-checked="${it.done}" aria-label="${it.done ? 'เอาติ๊กออก' : 'ติ๊ก'}: ${esc(it.text)}">${icon('i-check')}</button><span>${esc(it.text)}</span></li>`).join('')}</ul>` : '') +
       (rest ? `<p class="nc-rest">${rest}</p>` : '');
   } else if (m.text) {
     const big = !m.title && !imgs.length && m.text.length <= 48 && !m.text.includes('\n');
@@ -1001,7 +1066,7 @@ function noteCard(m) {
   }
   const foot = `<div class="nc-foot">${(m.labels ?? []).map((l) => `<span class="nc-label">${esc(l)}</span>`).join('')}${URL_RE.test(m.text) ? icon('i-link') : ''}<span class="nc-time">${esc(m.trashedAt ? `ลบ${ago(m.trashedAt)}` : ago(m.updatedAt))}</span></div>`;
   const name = m.title || (m.list ? 'รายการ' : m.text.slice(0, 40)) || 'โน้ตรูปภาพ';
-  return `<article class="memo note-card${m.pinned ? ' pinned' : ''}" data-memo="${esc(m.id)}"${m.color ? ` data-color="${m.color}"` : ''} role="button" tabindex="0" aria-label="โน้ต: ${esc(name)}">${pics}${m.title ? `<h3 class="nc-title">${esc(m.title)}</h3>` : ''}${body}${foot}${m.pinned ? `<span class="memo-pin">${icon('i-pin')}</span>` : ''}</article>`;
+  return `<article class="memo note-card${m.pinned ? ' pinned' : ''}" data-memo="${esc(m.id)}" data-flip="m:${esc(m.id)}"${m.color ? ` data-color="${m.color}"` : ''} role="button" tabindex="0" aria-label="โน้ต: ${esc(name)}">${pics}${m.title ? `<h3 class="nc-title">${esc(m.title)}</h3>` : ''}${body}${foot}${m.pinned ? `<span class="memo-pin">${icon('i-pin')}</span>` : ''}</article>`;
 }
 
 /** Cards dealt into columns that fit the width, pinned ones first under their own heading. */
@@ -1114,8 +1179,13 @@ $('#view-notes').addEventListener('click', (e) => {
     if (tick != null) {
       // ticking an item on the card, without opening the note
       const m = state.memos.find((x) => x.id === memo);
-      if (m) commit(S.patchMemo(state, memo, { text: N.toggleItem(m.text, Number(tick)) }), { undoable: true });
-      buzz();
+      if (!m) return;
+      const key = `m:${memo}:${tick}`;
+      const was = N.listItems(m.text)[Number(tick)]?.done;
+      held.delete(key);
+      if (!was) hold(key);
+      commit(S.patchMemo(state, memo, { text: N.toggleItem(m.text, Number(tick)) }), { undoable: true, animate: true });
+      buzz(was ? 6 : 10);
       return;
     }
     openNote(memo);
@@ -1151,7 +1221,7 @@ $('#view-notes').addEventListener('click', (e) => {
 });
 
 function moneyItem(e) {
-  return `<li class="plain-row"><button type="button" class="row-btn money-row" data-money="${esc(e.id)}"><span class="mi"><span>${esc(e.text)}</span><small>${esc(e.cat)} · ${esc(timeOf(new Date(e.at)))}</small></span><strong>${baht(e.amount)}</strong></button></li>`;
+  return `<li class="plain-row" data-flip="$:${esc(e.id)}"><button type="button" class="row-btn money-row" data-money="${esc(e.id)}"><span class="mi"><span>${esc(e.text)}</span><small>${esc(e.cat)} · ${esc(timeOf(new Date(e.at)))}</small></span><strong>${baht(e.amount)}</strong></button></li>`;
 }
 
 function renderMoney() {
@@ -1386,13 +1456,21 @@ function renderDraftLabels() {
   $('#note-label-list').hidden = !all.length;
 }
 
+/** A checklist item in the note sheet: a key that follows it while lines are added and removed. */
+const itemKeys = new WeakMap();
+let itemSeq = 0;
+const itemKey = (it) => {
+  if (!itemKeys.has(it)) itemKeys.set(it, `d:${++itemSeq}`);
+  return itemKeys.get(it);
+};
+
 function renderDraftList() {
   if (!draft.list) return;
   const row = (it, i) =>
-    `<div class="nl-row${it.done ? ' done' : ''}" data-i="${i}"><button type="button" class="nl-check" data-nl="toggle" role="checkbox" aria-checked="${it.done}" aria-label="${it.done ? 'เอาติ๊กออก' : 'ติ๊ก'}"></button><input type="text" value="${esc(it.text)}" maxlength="500" placeholder="รายการ" aria-label="รายการที่ ${i + 1}" enterkeyhint="next" autocomplete="off"${draft.readonly ? ' readonly' : ''}><button type="button" class="nl-x" data-nl="remove" aria-label="ลบรายการนี้">×</button></div>`;
-  const items = draft.items.map((it, i) => ({ it, i }));
-  const open = items.filter((x) => !x.it.done);
-  const done = items.filter((x) => x.it.done);
+    `<div class="nl-row${it.done ? ' done' : ''}" data-i="${i}" data-flip="${itemKey(it)}"><button type="button" class="nl-check" data-nl="toggle" role="checkbox" aria-checked="${it.done}" aria-label="${it.done ? 'เอาติ๊กออก' : 'ติ๊ก'}"></button><input type="text" value="${esc(it.text)}" maxlength="500" placeholder="รายการ" aria-label="รายการที่ ${i + 1}" enterkeyhint="next" autocomplete="off"${draft.readonly ? ' readonly' : ''}><button type="button" class="nl-x" data-nl="remove" aria-label="ลบรายการนี้">×</button></div>`;
+  const items = draft.items.map((it, i) => ({ it, i, done: it.done }));
+  // an item ticked a moment ago stays where it was until the tick can no longer be taken back
+  const { open, done } = K.splitItems(items, held, (x) => itemKey(x.it));
   $('#note-list').innerHTML =
     open.map((x) => row(x.it, x.i)).join('') +
     (draft.readonly ? '' : `<button type="button" class="nl-add" data-nl="add">${icon('i-plus')}<span>เพิ่มรายการ</span></button>`) +
@@ -1492,13 +1570,13 @@ $('#note-list').addEventListener('keydown', (e) => {
     const rest = e.target.value.slice(at);
     draft.items[i].text = e.target.value.slice(0, at);
     draft.items.splice(i + 1, 0, { text: rest, done: draft.items[i].done });
-    renderDraftList();
+    Mo.flip(renderDraftList, { root: $('#note-list') });
     focusItem(i + 1, false);
     touchDraft();
   } else if (e.key === 'Backspace' && !e.target.value && draft.items.length > 1) {
     e.preventDefault();
     draft.items.splice(i, 1);
-    renderDraftList();
+    Mo.flip(renderDraftList, { root: $('#note-list') });
     focusItem(Math.max(0, i - 1));
     touchDraft();
   }
@@ -1508,12 +1586,15 @@ $('#note-list').addEventListener('click', (e) => {
   if (!act || !draft || draft.readonly) return;
   const i = Number(e.target.closest('.nl-row')?.dataset.i);
   if (act === 'toggle') {
-    draft.items[i].done = !draft.items[i].done;
-    buzz();
+    const it = draft.items[i];
+    it.done = !it.done;
+    held.delete(itemKey(it));
+    if (it.done) hold(itemKey(it));
+    buzz(it.done ? 10 : 6);
   }
   if (act === 'remove') draft.items.splice(i, 1);
   if (act === 'add') draft.items.push({ text: '', done: false });
-  renderDraftList();
+  Mo.flip(renderDraftList, { root: $('#note-list') });
   if (act === 'add') focusItem(draft.items.length - 1);
   touchDraft();
 });
@@ -2906,14 +2987,35 @@ document.addEventListener('close', (e) => e.target.contains?.($('#toast')) && pl
 function toast(message, action) {
   const el = $('#toast');
   placeToast(el);
+  el.getAnimations?.().forEach((a) => a.cancel()); // one going away comes straight back
   el.innerHTML = `<span>${esc(message)}</span>${action ? `<button type="button">${esc(action.label)}</button>` : ''}`;
   if (action) $('button', el).addEventListener('click', () => {
     action.run();
-    el.hidden = true;
+    hideToast(el);
   });
+  // springs in again when the message changes while it is up
+  if (!el.hidden) Mo.play(el, [{ transform: 'translateX(-50%) scale(.96)' }, { transform: 'translateX(-50%)' }], { curve: 'pop' });
   el.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (el.hidden = true), action ? 5000 : 2600);
+  toastTimer = setTimeout(() => hideToast(el), action ? 5000 : 2600);
+}
+
+/** The toast drops away (hidden at once when motion is reduced). */
+function hideToast(el = $('#toast')) {
+  clearTimeout(toastTimer);
+  if (el.hidden) return;
+  const a = Mo.play(el, [{ opacity: 1, transform: 'translateX(-50%)' }, { opacity: 0, transform: 'translate(-50%, 12px) scale(.96)' }], { duration: 200, easing: 'cubic-bezier(.4, 0, 1, 1)', fill: 'forwards' });
+  if (!a) {
+    el.hidden = true;
+    return;
+  }
+  a.finished.then(
+    () => {
+      el.hidden = true;
+      a.cancel();
+    },
+    () => {},
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -5378,6 +5480,9 @@ function mapDecor(node) {
   if (!info) return null;
   if (info.missing) return { lead: 24, mark: 'missing', sub: 'ไม่พบ (ลบแล้ว หรือยังไม่ซิงก์มา)' };
   if (info.kind === 'task') {
+    // a tick a moment ago (a repeating task has already moved on): ticked, and a tap takes it back
+    const h = held.get(`t:${info.id}`);
+    if (h && h.after === state.tasks.find((t) => t.id === info.id)) return { lead: 24, mark: 'done', sub: '', late: false };
     const when = !info.done && info.day ? `${describeWhen(info.day, info.time, today)}${info.repeat ? ` · ${repeatLabel(info.repeat)}` : ''}` : '';
     return { lead: 24, mark: info.done ? 'done' : 'task', sub: when, late: !info.done && !!info.day && info.day < today };
   }
@@ -5586,8 +5691,13 @@ function tickBranch(nodeId) {
   const link = Mm.linkOf(nodeId);
   const t = link?.kind === 'task' && state.tasks.find((x) => x.id === link.id);
   if (!t) return openLinked(nodeId);
-  buzz(t.done ? 8 : 15);
-  mapStep(S.toggleDone(state, t.id), t.done ? 'ยกเลิกเสร็จ' : 'ติ๊กเสร็จ');
+  const r = tickState(t.id);
+  buzz(r.what === 'tick' ? 15 : 8);
+  mapStep(r.next, r.what === 'tick' ? 'ติ๊กเสร็จ' : 'ยกเลิกเสร็จ');
+  if (r.what === 'tick') {
+    keepTick(t.id, r.before);
+    refreshMap(); // drawn ticked while held
+  }
 }
 
 /** Opens a branch's task or note (over the map: closing it comes back here). */
@@ -6091,7 +6201,7 @@ mapDialog.addEventListener('click', (e) => {
   if (act === 'outdent') outlineView?.outdent();
   if (act === 'fold') view.toggle();
   if (act === 'delete') view.remove();
-  if (act === 'fit') mapView.fit();
+  if (act === 'fit') mapView.fit(32, { smooth: true });
   if (act === 'open') openLinked(view.selected);
   if (act === 'multi') setMulti(!mapView.multi);
   if (act === 'view') setMapView(outlineOn() ? 'map' : 'outline');
