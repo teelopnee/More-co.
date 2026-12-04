@@ -92,6 +92,9 @@ Create `apps/<name>/`; CI picks it up with no config change.
 - Without package.json: the folder is published as-is.
 - The home-page card uses the README's first `#` heading and first paragraph, or `app.json`
   `title` / `description` / `icon`.
+- Secrets (env vars the workflow passes to `build-site.mjs`, e.g. the APK signing key) reach only
+  `npm run build` of apps that list them in `app.json` `"secrets"`; installs, tests and other apps
+  never see them. A new secret needs both the `env:` line in `ci.yml` and that list.
 - Every app is served from a sub-path, so all URLs must be relative. Pages need
   `<!doctype html>`, `<meta charset="utf-8">` and a viewport meta (the owner mostly uses a
   tablet).

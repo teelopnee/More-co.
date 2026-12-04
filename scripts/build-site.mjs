@@ -9,8 +9,10 @@
 //   - with package.json: `npm ci` (or `npm install`), `npm test` if it has one, `npm run build`,
 //     then the build output (dist/ unless app.json says otherwise) is published
 //   - without package.json: the folder is published as-is (plain HTML/JS)
-// Optional apps/<name>/app.json: { "title", "description", "output", "icon" }.
+// Optional apps/<name>/app.json: { "title", "description", "output", "icon", "secrets" }.
 // Otherwise the title is the README's first heading and the description its first paragraph.
+// "secrets" names environment variables (e.g. the APK signing key from GitHub secrets) that only this
+// app's `npm run build` may see: installs, tests and every other app run without them.
 
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -25,6 +27,7 @@ const out = join(root, args.find((a) => a.startsWith('--out='))?.slice(6) ?? '_s
 const ci = !!process.env.GITHUB_ACTIONS;
 
 const readJson = (p) => (existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : {});
+const secretsOf = (name) => [].concat(readJson(join(root, 'apps', name, 'app.json')).secrets ?? []);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 function group(title, fn) {
@@ -37,8 +40,8 @@ function group(title, fn) {
   }
 }
 
-function run(cmd, cmdArgs, cwd, app) {
-  const r = spawnSync(cmd, cmdArgs, { cwd, stdio: 'inherit', shell: process.platform === 'win32' });
+function run(cmd, cmdArgs, cwd, app, env = baseEnv) {
+  const r = spawnSync(cmd, cmdArgs, { cwd, env, stdio: 'inherit', shell: process.platform === 'win32' });
   if (r.status !== 0) {
     const msg = `${app}: "${cmd} ${cmdArgs.join(' ')}" ไม่ผ่าน (exit ${r.status ?? r.signal})`;
     console.error(ci ? `::error::${msg}` : `\n✖ ${msg}`);
@@ -71,7 +74,8 @@ function buildApp(name) {
       run('npm', [existsSync(join(dir, 'package-lock.json')) ? 'ci' : 'install', '--no-audit', '--no-fund'], dir, name);
       if (!skipTests && pkg.scripts?.test) run('npm', ['test'], dir, name);
       if (pkg.scripts?.build) {
-        run('npm', ['run', 'build'], dir, name);
+        const secrets = Object.fromEntries(secretsOf(name).filter((k) => process.env[k]).map((k) => [k, process.env[k]]));
+        run('npm', ['run', 'build'], dir, name, { ...baseEnv, ...secrets });
         const built = join(dir, info.output ?? 'dist');
         if (!existsSync(built)) {
           console.error(`${name}: ไม่เจอโฟลเดอร์ผลลัพธ์ ${built} (ตั้ง "output" ใน app.json ได้)`);
@@ -161,11 +165,13 @@ footer { margin-top: 40px; color: var(--dim); font-size: 13px; }
 }
 
 const appsDir = join(root, 'apps');
-const names = readdirSync(appsDir, { withFileTypes: true })
+const all = readdirSync(appsDir, { withFileTypes: true })
   .filter((d) => d.isDirectory() && !d.name.startsWith('.'))
   .map((d) => d.name)
-  .filter((n) => !only || only.includes(n))
   .sort();
+const names = all.filter((n) => !only || only.includes(n));
+const secretNames = new Set(all.flatMap(secretsOf));
+const baseEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !secretNames.has(k)));
 if (!names.length) {
   console.error('ไม่เจอแอปใน apps/');
   process.exit(1);
