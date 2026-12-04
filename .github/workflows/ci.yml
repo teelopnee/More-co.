@@ -28,6 +28,11 @@ jobs:
           cache: npm
           cache-dependency-path: apps/*/package-lock.json
       - run: node scripts/build-site.mjs
+        env:
+          # APK signing key (apps/paewai-notch, apps/jarvis-tab). Empty = debug-signed preview.
+          # Only the apps whose app.json lists them in "secrets" see these, and only in `npm run build`.
+          PAEWAI_KEYSTORE_B64: ${{ secrets.PAEWAI_KEYSTORE_B64 }}
+          PAEWAI_KEYSTORE_PASSWORD: ${{ secrets.PAEWAI_KEYSTORE_PASSWORD }}
       - if: github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@v5
         with:

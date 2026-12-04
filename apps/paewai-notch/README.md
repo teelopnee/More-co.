@@ -40,4 +40,18 @@ npm run build    # ใส่เว็บลง assets → Gradle (unit test + as
 **กุญแจเซ็น APK** ไม่อยู่ใน repo (repo นี้เป็นสาธารณะ) build จะอ่านจาก GitHub Secrets:
 `PAEWAI_KEYSTORE_B64` (ไฟล์ .p12 แบบ base64) และ `PAEWAI_KEYSTORE_PASSWORD` (ตั้ง `PAEWAI_KEY_ALIAS` ได้ ค่าเริ่มต้น `paewai`)
 ถ้าไม่มี จะได้ APK รุ่นทดลองที่เซ็นด้วยกุญแจ debug ซึ่งเปลี่ยนทุกครั้งที่สร้าง ติดตั้งทับรุ่นก่อนไม่ได้
-(ต้องสำรองข้อมูล ลบแอป แล้วติดตั้งใหม่) และ workflow ต้องส่ง secret สองตัวนี้ให้ขั้น `node scripts/build-site.mjs`
+(ต้องสำรองข้อมูล ลบแอป แล้วติดตั้งใหม่) workflow ส่ง secret ให้ขั้น `node scripts/build-site.mjs` แล้ว
+แต่ไปถึงเฉพาะ `npm run build` ของแอปที่ระบุใน `app.json` → `"secrets"` (แอปนี้และ Jarvis Tab) การติดตั้งแพ็กเกจ เทสต์ และแอปอื่นมองไม่เห็น
+
+สร้างกุญแจครั้งเดียว (เครื่องที่มี Java) แล้วเก็บไฟล์ `.p12` กับรหัสผ่านสำรองไว้ให้ดี ถ้าหาย รุ่นต่อไปจะติดตั้งทับแอปเดิมไม่ได้อีก:
+
+```bash
+keytool -genkeypair -storetype PKCS12 -keystore paewai.p12 -alias paewai -keyalg RSA -keysize 4096 -validity 36500 -dname "CN=paewai"
+```
+
+```bash
+base64 -w0 paewai.p12
+```
+
+ผลของคำสั่งที่สองคือค่าของ `PAEWAI_KEYSTORE_B64` และรหัสผ่านที่ตั้งตอนสร้างคือ `PAEWAI_KEYSTORE_PASSWORD`
+(GitHub → Settings → Secrets and variables → Actions → New repository secret) รุ่นแรกที่เซ็นด้วยกุญแจนี้ยังติดตั้งทับรุ่นทดลองไม่ได้ ต้องลบแอปครั้งสุดท้าย
